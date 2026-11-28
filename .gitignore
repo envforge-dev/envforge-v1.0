@@ -1,0 +1,5 @@
+/target/
+.pixi/
+.env
+.env.*
+!.env.example
