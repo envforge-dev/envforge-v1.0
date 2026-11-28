@@ -1,3 +1,4 @@
+mod bundle;
 mod solver;
 use sha2::{Digest, Sha256};
 use std::{
@@ -275,7 +276,7 @@ fn text_arg(arg: &OsString) -> Result<&str> { Ok(arg.to_str().ok_or("expected UT
 fn execute(root: &Path, action: &str, args: &[OsString]) -> Result<u8> {
     match action {
         "help" | "--help" | "-h" if args.is_empty() => {
-            println!("EnvForge {VERSION}\nCommands: init, detect, plan, doctor, add name=version, remove name, lock, install, run <program> [args...], exec <program> [args...]");
+            println!("EnvForge {VERSION}\nCommands: init, detect, plan, doctor, add name=version, remove name, lock, install, repair, pack <name=version> <output>, import <name=version> <bundle> <sha256>, fetch <name=version> <https-url> <sha256>, run <program> [args...], exec <program> [args...]");
         }
         "--version" if args.is_empty() => println!("envforge {VERSION}"),
         "detect" if args.is_empty() => detect(root),
@@ -316,6 +317,33 @@ fn execute(root: &Path, action: &str, args: &[OsString]) -> Result<u8> {
             directory(&root.join(".envforge"))?;
             verify_environment(&environment(root, &plan), &plan)?;
             println!("Environment matches manifest, lock and local registry.");
+        }
+        "pack" if args.len() == 2 => {
+            bundle::pack(root, text_arg(&args[0])?, Path::new(&args[1]))?;
+        }
+        "import" if args.len() == 3 => {
+            bundle::import(root, text_arg(&args[0])?, Path::new(&args[1]), text_arg(&args[2])?)?;
+        }
+        "fetch" if args.len() == 3 => {
+            bundle::fetch(root, text_arg(&args[0])?, text_arg(&args[1])?, text_arg(&args[2])?)?;
+        }
+        "repair" if args.is_empty() => {
+            let plan = locked_plan(root)?;
+            let store = root.join(".envforge");
+            ensure_directory(&store)?;
+            let dest = environment(root, &plan);
+            if fs::symlink_metadata(&dest).is_ok() && verify_environment(&dest, &plan).is_err() {
+                directory(&dest)?;
+                let quarantine = store.join(format!("quarantine-{}", nonce()));
+                fs::rename(&dest, &quarantine)?;
+                if let Err(e) = install(root, &plan) {
+                    if !dest.exists() { fs::rename(&quarantine, &dest)?; }
+                    return Err(e);
+                }
+                println!("Corrupted environment retained at {}", quarantine.display());
+            } else {
+                install(root, &plan)?;
+            }
         }
         "install" if args.is_empty() => {
             let plan = locked_plan(root)?;

@@ -30,4 +30,19 @@ envforge.toml supports a single dependencies table with quoted three-part numeri
 
 ## Trust and limitations
 
-Only trusted local registries and projects. No sandbox, remote downloads, archive extraction, general-purpose language runtimes, authentication, signed metadata yet. SHA-256 fingerprints cover payloads and dependency metadata. A trusted lock or expected digest is still required for authenticity. Payloads are flat native executables only; no shared-library or activation-script installation. No concurrent workspace mutations are supported. Child programs inherit the process environment and can access the host. The original external-backend tests are superseded by native-backend tests. See ROADMAP.md for current verification gates.
+Only trusted local registries and projects. No sandbox, general-purpose language runtimes, publisher authentication or signed metadata yet. SHA-256 fingerprints cover payloads and dependency metadata. A trusted lock or expected digest is still required for authenticity. Payloads are flat native executables only; no shared-library or activation-script installation. No concurrent workspace mutations are supported. Child programs inherit the process environment and can access the host. The original external-backend tests are superseded by native-backend tests. See ROADMAP.md for current verification gates.
+
+
+## Native bundles and repair
+
+Create a portable bundle for the current platform with envforge pack demo=1.0.0 demo.efpkg.
+The command prints the SHA-256 digest. Publish the bundle and communicate its digest via a trusted channel. Consumers can run:
+
+    envforge import demo=1.0.0 demo.efpkg <trusted-sha256>
+    envforge fetch demo=1.0.0 https://your-registry.example/demo.efpkg <trusted-sha256>
+
+Fetch uses a trusted curl executable available on PATH for HTTPS transport, with no redirect following. Package resolution, cache, archive parsing and installation remain EnvForge's own. Cached bundles are checked against the expected digest. Fetch does not discover dependencies or package URLs automatically. Import checks the digest and validates all flat paths before publishing a package. Bundles are capped at 128 MiB and 1024 entries. No compression or nested paths. Registry versions are treated as immutable by import. Public registry/catalog and signed publisher metadata remain unfinished.
+
+Run envforge repair explicitly to quarantine a corrupted environment and rebuild from the still-verified local registry. This is not automatic rollback after arbitrary application failures. Do not run concurrent mutations. Existing old lock files using FNV-1a must be regenerated with envforge lock after reviewing the local registry.
+
+Version ranges accept * or comma-separated comparisons such as >=1.0.0,<2.0.0; no prerelease, caret, tilde or OR syntax. The solver selects the highest compatible numeric version via bounded backtracking. Locked execution pins previously chosen versions even if newer versions become available.

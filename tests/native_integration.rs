@@ -114,3 +114,31 @@ fn ranges_backtrack_and_locked_selection_stays_stable() {
     f.ok(&["lock"]);
     assert!(fs::read_to_string(f.0.join("envforge.lock")).unwrap().contains("package a 3.0.0"));
 }
+
+#[test]
+fn bundle_roundtrip_and_explicit_repair() {
+    let producer = Fixture::new();
+    let package = producer.package("demo", "1.0.0", "");
+    copy_binary(&package);
+    let archive = producer.0.join("demo.efpkg");
+    let packed = producer.ok(&["pack", "demo=1.0.0", archive.to_str().unwrap()]);
+    let hash = String::from_utf8(packed.stdout).unwrap().trim().to_owned();
+    assert_eq!(hash.len(), 64);
+    let consumer = Fixture::new();
+    consumer.ok(&["init"]);
+    assert!(!consumer.run(&["import", "demo=1.0.0", archive.to_str().unwrap(), &"0".repeat(64)]).status.success());
+    assert!(!consumer.0.join("registry").exists());
+    consumer.ok(&["import", "demo=1.0.0", archive.to_str().unwrap(), &hash]);
+    consumer.ok(&["import", "demo=1.0.0", archive.to_str().unwrap(), &hash]);
+    consumer.ok(&["add", "demo=1.0.0"]);
+    consumer.ok(&["lock"]);
+    let lock = fs::read(consumer.0.join("envforge.lock")).unwrap();
+    consumer.ok(&["install"]);
+    let generation = fs::read_dir(consumer.0.join(".envforge")).unwrap().next().unwrap().unwrap().path();
+    fs::write(generation.join("bin").join(tool_name()), b"corrupt").unwrap();
+    assert!(!consumer.run(&["doctor"]).status.success());
+    consumer.ok(&["repair"]);
+    consumer.ok(&["doctor"]);
+    consumer.ok(&["exec", "demo", "--version"]);
+    assert_eq!(fs::read(consumer.0.join("envforge.lock")).unwrap(), lock);
+}

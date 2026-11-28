@@ -14,9 +14,11 @@ Stay exclusively in this private V1 repository. Do not start V2. The former Pixi
 - [ ] Verify all current native tests on three OSes
 - [x] Implement SHA-256 package, metadata and lock hashing via RustCrypto sha2
 - [ ] Verify cryptographic integrity tests and registry authentication
-- [ ] Add authenticated package download, caching, safe archive extraction and practical runtime package support
+- [x] Implement digest-pinned HTTPS fetch, content-addressed local bundle cache, safe flat archive import/export
+- [ ] Verify live HTTPS fetch and offline cache reuse; provide practical runtime packages and registry trust policy
 - [x] Implement bounded backtracking resolver with exact and comparator ranges, highest-first preference, and lock pins
 - [ ] Verify range solver regressions and performance
+- [x] Explicit corrupt-environment repair with quarantine and rollback attempt, integration regression
 - [ ] Verify reproducibility and failure recovery; document operational limits
 
 V1 remains in development until independent-backend release requirements are met. No external Pixi process or libraries. General-purpose package compatibility and ecosystem coverage are not implemented. Future major iterations require separate private repositories.
