@@ -1,14 +1,16 @@
 # EnvForge
 
-A lightweight developer environment orchestrator inspired by Pixi. Private early-stage prototype, not a production release.
+Private early-stage developer environment orchestrator. V1 development milestone, not a production release.
 
 ## Current capabilities
 
-- Detect common project manifests without modifying the project.
-- Check whether Pixi is installed.
-- Initialize Pixi workspaces.
-- Install and run with an up-to-date lock file, delegating package resolution and execution to Pixi.
-- Reject invalid command arguments and propagate backend exit status.
+- Read-only detection of project manifests in the current directory.
+- Read-only readiness plan, without installing packages or reading secret values.
+- Doctor checks Pixi availability and local manifest/lock presence, not lock freshness.
+- Initialize a fresh Pixi workspace.
+- Install and run with a current lock file, delegating validation and dependency resolution to Pixi.
+- Explicit manifest path for execution: no implicit parent workspace selection.
+- Execute a program without resolving a named Pixi task using exec.
 
 ## Try it
 
@@ -18,25 +20,26 @@ Install stable Rust and Pixi (https://pixi.sh/), then clone this repository.
 cargo test
 cargo install --path .
 envforge --help
-envforge detect
-envforge doctor
 ```
 
-In a new project directory:
+In a new empty project directory:
 
 ```sh
 envforge init
-pixi add python
+pixi add python=3.12
+envforge detect
+envforge plan
+envforge doctor
 envforge install
-envforge run python --version
+envforge exec python --version
 ```
 
-The initial version requires Pixi; it is not a separate dependency solver. Project detection does not install dependencies for non-Pixi projects. Use only trusted workspaces: Pixi tasks can execute project-defined commands, and EnvForge is not a sandbox. Run and install require a current lock file; use Pixi explicitly to update dependencies.
+Use envforge run for trusted Pixi tasks. V1 execution requires pixi.toml and pixi.lock in the current directory. Other manifests are detected but not automatically installed. Lock freshness is checked by Pixi --locked. Explicit Pixi commands are needed to change dependencies. This is not a sandbox: project tasks and packages can run code with your privileges. Only use trusted projects, packages, Pixi installations and PATH settings.
+
+## Verification
+
+Cargo tests include synthetic workspace regression cases. Set ENVFORGE_TEST_PIXI=1 to exercise a real Pixi installation and Python environment (requires network and disk space). CI configures the external tests for macOS, Windows and Linux. Test results must be checked before release.
 
 ## Direction
 
-See [ROADMAP.md](ROADMAP.md) for diagnostics, recovery, security, optional container integration and desktop interface milestones. These are planned, not implemented. Cross-platform CI is configured; successful builds and real backend integration must be verified before release.
-
-## License
-
-Original private project code; no open-source license has been selected. Pixi is an external dependency governed by its own license.
+See [ROADMAP.md](ROADMAP.md). AI diagnostics, recovery, containers and dashboard are future work. Pixi is an external backend, not an independent EnvForge dependency solver. Original private project code; no open-source license selected.
