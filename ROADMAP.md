@@ -21,7 +21,9 @@ Do not claim general ecosystem parity or security isolation.
 - [x] Implement bounded nested runtime trees, portable path checks, locked start, source install scripts and Linux CPython integration test
 - [x] Nested runtime and CPython CI passed at 84feee6: https://github.com/staybrokerhelp-web/envforge/actions/runs/46178576621
 - [x] Replace Python test orchestration and setup with Rust integration tests; compile and package an actual Rust executable with nested resources; retain signed TLS, offline cache and Node.js coverage.
-- [ ] Verify new Rust-only test suite on all three OSes.
+- [x] Rust-only CI passed at de8d99b: https://github.com/staybrokerhelp-web/envforge/actions/runs/46178889693
+- [x] Implement opt-in digest-addressed shared download cache, streaming integrity verification, bounded parallel signed package download and offline cache regression source.
+- [ ] Verify the shared cache and batch download regressions in consolidated CI.
 - [ ] Inspect failures if any; do not mark V1 complete without successful final CI.
 
 ## Scope and limits
@@ -36,3 +38,5 @@ individually. No performance superiority claims or prebuilt signed installers. S
 Future major iterations require separate private repositories.
 
 The engine and active test orchestration are Rust-first. Python is an optional managed runtime, not a build dependency. The previously verified real CPython regression is no longer a required CI test; current Rust CI covers nested runtime files and actual Rust/Node execution. curl and OpenSSL remain transport/signature utilities, not external package manager backends.
+
+Native in-process TLS and signature libraries remain planned. They require regenerated Cargo.lock and verified cross-platform builds; current fetch still uses curl and publisher verification still uses OpenSSL. Shared storage currently deduplicates downloaded bundles, not installed runtime payloads.

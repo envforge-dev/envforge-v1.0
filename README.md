@@ -146,3 +146,31 @@ catalog, real HTTPS transfer, cache recovery and Node.js execution from Rust
 tests. curl and OpenSSL remain external HTTPS/signature utilities; the native
 engine does not delegate to another package manager. Moving transport and
 signature verification into Rust libraries is a separate future improvement.
+
+
+## Shared package cache and signed batch downloads
+
+By default verified downloaded bundles are cached under the current project's
+.envforge/cache. To opt into reuse across projects, set ENVFORGE_CACHE_DIR
+to an absolute, trusted, user-owned directory (its parent must exist).
+The engine verifies every cache hit against its expected SHA-256 digest.
+This shares downloaded bundle bytes, not installed runtime files; installed
+environments and registry trees remain workspace-local. An invalid cache entry
+fails closed rather than silently overwriting it. Review and remove the damaged
+file before retrying. No automatic eviction or multi-user isolation is provided.
+
+Examples on Unix:
+
+    export ENVFORGE_CACHE_DIR="$HOME/.envforge-cache"
+    envforge fetch-signed-many catalog.txt catalog.sig publisher.pub node=22.0.0 helper=1.0.0
+
+On Windows PowerShell set $env:ENVFORGE_CACHE_DIR to an absolute directory.
+Use actual package versions and a trusted signed catalog. The batch command
+verifies the catalog and every requested entry before network access, rejects
+duplicate requests and accepts up to 32 exact package versions. Downloads run
+with at most four workers and stream verification with small buffers; import
+is serial. A failed download prevents all registry imports, but already verified
+cache files remain reusable. Import failure can leave earlier packages imported;
+this is not a whole-batch transaction. Concurrent mutation of the same project
+is still unsupported. The shared cache assumes trusted processes and directory
+ownership. No benchmark-based speed or disk-space claim has yet been established.

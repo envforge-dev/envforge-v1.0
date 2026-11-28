@@ -1,7 +1,7 @@
 //! Detached signatures authenticate a platform-specific package catalog against
 //! a public key that the caller explicitly trusts. OpenSSL handles cryptography.
 use super::{bundle, name_ok, platform, requirement, version_ok, Result};
-use std::{collections::BTreeMap, fs, io::{Read, Write}, path::Path, process::{Command, Stdio}};
+use std::{collections::{BTreeMap, BTreeSet}, fs, io::{Read, Write}, path::Path, process::{Command, Stdio}};
 
 const MAX_CATALOG: u64 = 1024 * 1024;
 
@@ -57,14 +57,35 @@ fn verify(data: &[u8], signature: &Path, key: &Path) -> Result<()> {
     Ok(())
 }
 
-pub fn fetch_signed(root: &Path, path: &Path, signature: &Path, key: &Path, spec: &str) -> Result<()> {
-    let (name, version) = requirement(spec)?;
-    if !version_ok(&version) { return Err("signed fetch requires an exact version".into()); }
+fn signed_requests(path: &Path, signature: &Path, key: &Path, specs: &[&str])
+    -> Result<Vec<(String, String, String)>> {
+    if specs.is_empty() || specs.len() > bundle::MAX_BATCH {
+        return Err("expected 1 to 32 signed package requests".into());
+    }
     let data = limited(path, MAX_CATALOG)?;
     verify(&data, signature, key)?;
     let entries = parse(&data)?;
-    let entry = entries.get(&(name, version)).ok_or("package absent from signed catalog")?;
-    bundle::fetch(root, spec, &entry.url, &entry.digest)
+    let mut seen = BTreeSet::new();
+    let mut requests = Vec::with_capacity(specs.len());
+    for &spec in specs {
+        let (name, version) = requirement(spec)?;
+        if !version_ok(&version) { return Err("signed fetch requires an exact version".into()); }
+        if !seen.insert((name.clone(), version.clone())) { return Err("duplicate package request".into()); }
+        let entry = entries.get(&(name, version)).ok_or("package absent from signed catalog")?;
+        requests.push((spec.to_owned(), entry.url.clone(), entry.digest.clone()));
+    }
+    Ok(requests)
+}
+
+pub fn fetch_signed(root: &Path, path: &Path, signature: &Path, key: &Path, spec: &str) -> Result<()> {
+    let requests = signed_requests(path, signature, key, &[spec])?;
+    let (spec, url, digest) = &requests[0];
+    bundle::fetch(root, spec, url, digest)
+}
+
+pub fn fetch_signed_many(root: &Path, path: &Path, signature: &Path, key: &Path, specs: &[&str]) -> Result<()> {
+    let requests = signed_requests(path, signature, key, specs)?;
+    bundle::fetch_many(root, &requests)
 }
 
 #[cfg(test)]

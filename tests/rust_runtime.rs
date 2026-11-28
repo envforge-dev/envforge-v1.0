@@ -148,6 +148,10 @@ mod linux {
         let archive = temp.0.join("node.efpkg");
         let sha = run(&producer, &["pack", &spec, archive.to_str().unwrap()]);
         assert_eq!(sha, digest(&archive));
+        make_package(&producer, "helper", "1.0.0");
+        let helper_archive = temp.0.join("helper.efpkg");
+        let helper_sha = run(&producer, &["pack", "helper=1.0.0", helper_archive.to_str().unwrap()]);
+        assert_eq!(helper_sha, digest(&helper_archive));
 
         openssl(&temp.0, &["genpkey", "-algorithm", "RSA", "-pkeyopt", "rsa_keygen_bits:2048", "-out", "publisher.key"]);
         openssl(&temp.0, &["pkey", "-in", "publisher.key", "-pubout", "-out", "publisher.pub"]);
@@ -157,12 +161,12 @@ mod linux {
         let cat = temp.0.join("catalog.txt");
         let sig = temp.0.join("catalog.sig");
         let key = temp.0.join("publisher.pub");
-        let data = format!("envforge-catalog-v1 {}\nnode {version} {sha} https://localhost:{port}/node.efpkg\n", platform());
+        let data = format!("envforge-catalog-v1 {}\nnode {version} {sha} https://localhost:{port}/node.efpkg\nhelper 1.0.0 {helper_sha} https://localhost:{port}/helper.efpkg\n", platform());
         fs::write(&cat, &data).unwrap();
         openssl(&temp.0, &["dgst", "-sha256", "-sign", "publisher.key", "-out", "catalog.sig", "catalog.txt"]);
         let fetch = || {
             let mut cmd = forge(&consumer);
-            cmd.arg("fetch-signed").arg(&cat).arg(&sig).arg(&key).arg(&spec)
+            cmd.arg("fetch-signed-many").arg(&cat).arg(&sig).arg(&key).arg(&spec).arg("helper=1.0.0")
                 .env("CURL_CA_BUNDLE", temp.0.join("tls.crt"))
                 .env("NO_PROXY", "localhost,127.0.0.1").env("no_proxy", "localhost,127.0.0.1");
             cmd
@@ -172,12 +176,21 @@ mod linux {
         assert!(!fetch().output().unwrap().status.success());
         assert!(!consumer.join("registry").exists());
         fs::write(&cat, &data).unwrap();
+        assert!(!fetch().arg(&spec).output().unwrap().status.success(), "duplicate request must fail");
+        assert!(!fetch().arg("absent=1.0.0").output().unwrap().status.success(), "absent request must fail");
+        assert!(!consumer.join("registry").exists());
         checked(&mut fetch());
+        let helper_cached = consumer.join(".envforge/cache").join(format!("{helper_sha}.efpkg"));
+        assert_eq!(digest(&helper_cached), helper_sha);
+        assert!(consumer.join("registry").join(platform()).join("helper/1.0.0/deps.txt").is_file());
         let cached = consumer.join(".envforge/cache").join(format!("{sha}.efpkg"));
         assert_eq!(digest(&cached), sha);
         drop(server);
         fs::remove_dir_all(consumer.join("registry")).unwrap();
         checked(&mut fetch());
+        assert!(consumer.join("registry").join(platform()).join("helper/1.0.0/deps.txt").is_file());
+        // Preserve explicit single-package signed fetch coverage on an offline cache hit.
+        checked(forge(&consumer).arg("fetch-signed").arg(&cat).arg(&sig).arg(&key).arg(&spec));
 
         run(&consumer, &["add", &spec]);
         run(&consumer, &["lock"]);
@@ -197,4 +210,38 @@ mod linux {
         assert_eq!(fs::read(restored.join("envforge.lock")).unwrap(), lock);
         assert_eq!(run(&restored, &["start", "node", "-e", "console.log(7*6)"]), "42");
     }
+}
+
+
+#[test]
+fn shared_cache_reuses_verified_bundle_across_workspaces() {
+    let temp = Temp::new();
+    let producer = temp.dir("producer");
+    let one = temp.dir("one");
+    let two = temp.dir("two");
+    let cache = temp.dir("shared");
+    compile_rust_app(&producer);
+    let archive = temp.0.join("demo.efpkg");
+    let sha = run(&producer, &["pack", "rust-demo=1.0.0", archive.to_str().unwrap()]);
+    let cached = cache.join(format!("{sha}.efpkg"));
+    fs::copy(&archive, &cached).unwrap();
+    for project in [&one, &two] {
+        checked(forge(project).args(["fetch", "rust-demo=1.0.0", "https://example.invalid/demo.efpkg", &sha])
+            .env("ENVFORGE_CACHE_DIR", &cache));
+        assert!(!project.join(".envforge/cache").exists());
+        run(project, &["init"]);
+        run(project, &["add", "rust-demo=1.0.0"]);
+        run(project, &["lock"]);
+        assert_eq!(run(project, &["start", "demo", "shared"]), "RUST_RUNTIME_OK: shared");
+    }
+    assert_eq!(fs::read(one.join("envforge.lock")).unwrap(), fs::read(two.join("envforge.lock")).unwrap());
+    assert_eq!(fs::read_dir(&cache).unwrap().count(), 1);
+    fs::write(&cached, b"corrupt").unwrap();
+    let three = temp.dir("three");
+    assert!(!forge(&three).args(["fetch", "rust-demo=1.0.0", "https://example.invalid/demo.efpkg", &sha])
+        .env("ENVFORGE_CACHE_DIR", &cache).output().unwrap().status.success());
+    assert!(!three.join("registry").exists());
+    assert!(!forge(&three).args(["fetch", "rust-demo=1.0.0", "https://example.invalid/demo.efpkg", &sha])
+        .env("ENVFORGE_CACHE_DIR", "relative-cache").output().unwrap().status.success());
+    assert!(!three.join("relative-cache").exists());
 }

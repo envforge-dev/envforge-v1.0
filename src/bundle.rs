@@ -2,7 +2,7 @@
 use super::{directory, ensure_directory, payload, nonce, parse_requirements,
     platform, read_regular, requirement, version_ok, Result};
 use sha2::{Digest, Sha256};
-use std::{collections::BTreeMap, fs::{self, OpenOptions}, io::{Read, Write}, path::{Path, PathBuf}, process::Command};
+use std::{collections::BTreeMap, env, fs::{self, OpenOptions}, io::{self, Read, Write}, path::{Path, PathBuf}, process::Command, thread};
 
 const MAGIC: &str = "ENVFORGE-BUNDLE-1";
 const MAX: usize = 128 * 1024 * 1024;
@@ -141,35 +141,127 @@ pub(crate) fn import_bytes(root: &Path, spec: &str, bytes: &[u8], expected: &str
 pub fn import(root: &Path, spec: &str, path: &Path, expected: &str) -> Result<()> {
     import_bytes(root, spec, &limited(path)?, expected)
 }
-pub fn fetch(root: &Path, spec: &str, url: &str, expected: &str) -> Result<()> {
-    exact(spec)?;
-    check_digest(expected)?;
-    if !valid_url(url) {
-        return Err("expected explicit HTTPS URL without credentials".into());
+/// Explicit shared cache is optional; the default stays workspace-local.
+fn cache_dir(root: &Path) -> Result<PathBuf> {
+    if let Some(value) = env::var_os("ENVFORGE_CACHE_DIR") {
+        let path = PathBuf::from(value);
+        if !path.is_absolute() { return Err("ENVFORGE_CACHE_DIR must be an absolute path".into()); }
+        ensure_directory(&path)?;
+        return Ok(path);
     }
     let store = root.join(".envforge");
     ensure_directory(&store)?;
     let cache = store.join("cache");
     ensure_directory(&cache)?;
-    let final_path = cache.join(format!("{expected}.efpkg"));
-    if fs::symlink_metadata(&final_path).is_ok() {
-        return import(root, spec, &final_path, expected);
+    Ok(cache)
+}
+
+/// Stream bytes through SHA-256; parallel downloads do not buffer entire packages.
+fn verify_cached(path: &Path, expected: &str) -> Result<()> {
+    let meta = fs::symlink_metadata(path)?;
+    if !meta.file_type().is_file() || meta.len() > MAX as u64 {
+        return Err("invalid or oversized cached package".into());
     }
+    let mut file = fs::File::open(path)?.take(MAX as u64 + 1);
+    let mut hash = Sha256::new();
+    let mut buffer = [0u8; 65536];
+    let mut total = 0usize;
+    loop {
+        let n = file.read(&mut buffer)?;
+        if n == 0 { break; }
+        total += n;
+        if total > MAX { return Err("cached package too large".into()); }
+        hash.update(&buffer[..n]);
+    }
+    if format!("{:x}", hash.finalize()) != expected {
+        return Err("cached package SHA-256 mismatch; review and remove the damaged cache file".into());
+    }
+    Ok(())
+}
+
+fn cache_hit(path: &Path, expected: &str) -> Result<bool> {
+    match fs::symlink_metadata(path) {
+        Ok(_) => { verify_cached(path, expected)?; Ok(true) }
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(false),
+        Err(e) => Err(e.into()),
+    }
+}
+
+/// Fetches only to an isolated temporary file; publishes verified bytes by rename.
+/// Separate workspaces can share the cache. Simultaneous writers of the same
+/// digest can only publish identical verified content under the trusted-cache model.
+fn download_verified(cache: &Path, url: &str, expected: &str) -> Result<PathBuf> {
+    check_digest(expected)?;
+    if !valid_url(url) { return Err("expected explicit HTTPS URL without credentials".into()); }
+    let final_path = cache.join(format!("{expected}.efpkg"));
+    if cache_hit(&final_path, expected)? { return Ok(final_path); }
     let temp = cache.join(format!("download-{}", nonce()));
     OpenOptions::new().write(true).create_new(true).open(&temp)?;
     let result = (|| -> Result<()> {
-        // curl is a transport utility only. No shell, config file, redirects or credential flags.
         let status = Command::new("curl").args(["--disable", "--globoff", "--fail", "--silent", "--show-error",
             "--proto", "=https", "--tlsv1.2", "--connect-timeout", "15", "--max-time", "120",
             "--max-filesize", "134217728", "--output"]).arg(&temp).arg("--").arg(url).status()?;
         if !status.success() { return Err("HTTPS package download failed".into()); }
-        import(root, spec, &temp, expected)?;
-        fs::rename(&temp, &final_path)?;
+        verify_cached(&temp, expected)?;
+        fs::File::open(&temp)?.sync_all()?;
+        if cache_hit(&final_path, expected)? { return Ok(()); }
+        if let Err(e) = fs::rename(&temp, &final_path) {
+            // Another process may have published while this worker was downloading.
+            if !cache_hit(&final_path, expected)? { return Err(e.into()); }
+        }
+        verify_cached(&final_path, expected)?;
         Ok(())
     })();
-    if result.is_err() { let _ = fs::remove_file(&temp); }
-    result
+    // If a peer won the race or validation failed, remove only our own temp file.
+    let _ = fs::remove_file(&temp);
+    result?;
+    Ok(final_path)
 }
+
+pub fn fetch(root: &Path, spec: &str, url: &str, expected: &str) -> Result<()> {
+    exact(spec)?;
+    check_digest(expected)?;
+    if !valid_url(url) { return Err("expected explicit HTTPS URL without credentials".into()); }
+    let path = download_verified(&cache_dir(root)?, url, expected)?;
+    import(root, spec, &path, expected)
+}
+
+pub const MAX_BATCH: usize = 32;
+const MAX_WORKERS: usize = 4;
+
+/// Download independently in bounded batches, then import serially. A download
+/// failure never starts registry imports. Successful cache files remain reusable.
+/// Registry import itself is not a cross-package transaction.
+pub fn fetch_many(root: &Path, requests: &[(String, String, String)]) -> Result<()> {
+    if requests.is_empty() || requests.len() > MAX_BATCH {
+        return Err("expected 1 to 32 signed package requests".into());
+    }
+    for (spec, url, digest) in requests {
+        exact(spec)?;
+        check_digest(digest)?;
+        if !valid_url(url) { return Err("invalid HTTPS package URL".into()); }
+    }
+    let cache = cache_dir(root)?;
+    let mut downloaded = Vec::with_capacity(requests.len());
+    for chunk in requests.chunks(MAX_WORKERS) {
+        let paths = thread::scope(|scope| {
+            let handles: Vec<_> = chunk.iter().map(|(_, url, digest)| {
+                let cache = &cache;
+                scope.spawn(move || download_verified(cache, url, digest).map_err(|e| e.to_string()))
+            }).collect();
+            let results: Vec<_> = handles.into_iter().map(|h| {
+                h.join().unwrap_or_else(|_| Err("download worker panicked".into()))
+            }).collect();
+            results.into_iter().collect::<std::result::Result<Vec<_>, String>>()
+        })?;
+        downloaded.extend(paths);
+    }
+    for ((spec, _, digest), path) in requests.iter().zip(downloaded) {
+        import(root, spec, &path, digest)?;
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

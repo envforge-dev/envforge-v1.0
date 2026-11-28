@@ -311,7 +311,7 @@ fn launch(root: &Path, plan: &Plan, args: &[OsString]) -> Result<u8> {
 fn execute(root: &Path, action: &str, args: &[OsString]) -> Result<u8> {
     match action {
         "help" | "--help" | "-h" if args.is_empty() => {
-            println!("EnvForge {VERSION}\nCommands: init, detect, plan, doctor, add name=version, remove name, lock, install, start [program args...], repair, capsule-export <file>, capsule-restore <file> <sha256> <new-directory>, pack <name=version> <output>, import <name=version> <bundle> <sha256>, fetch <name=version> <https-url> <sha256>, fetch-signed <catalog> <signature> <public-key> <name=version>, run <program> [args...], exec <program> [args...]");
+            println!("EnvForge {VERSION}\nCommands: init, detect, plan, doctor, add name=version, remove name, lock, install, start [program args...], repair, capsule-export <file>, capsule-restore <file> <sha256> <new-directory>, pack <name=version> <output>, import <name=version> <bundle> <sha256>, fetch <name=version> <https-url> <sha256>, fetch-signed <catalog> <signature> <public-key> <name=version>, fetch-signed-many <catalog> <signature> <public-key> <name=version>..., run <program> [args...], exec <program> [args...]");
         }
         "--version" if args.is_empty() => println!("envforge {VERSION}"),
         "detect" if args.is_empty() => detect(root),
@@ -371,6 +371,11 @@ fn execute(root: &Path, action: &str, args: &[OsString]) -> Result<u8> {
         "fetch-signed" if args.len() == 4 => {
             catalog::fetch_signed(root, Path::new(&args[0]), Path::new(&args[1]),
                 Path::new(&args[2]), text_arg(&args[3])?)?;
+        }
+        "fetch-signed-many" if args.len() >= 4 => {
+            let specs = args[3..].iter().map(text_arg).collect::<Result<Vec<_>>>()?;
+            catalog::fetch_signed_many(root, Path::new(&args[0]), Path::new(&args[1]),
+                Path::new(&args[2]), &specs)?;
         }
         "repair" if args.is_empty() => {
             let plan = locked_plan(root)?;
