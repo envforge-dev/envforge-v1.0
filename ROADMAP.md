@@ -15,7 +15,9 @@ Do not claim general ecosystem parity or security isolation.
 
 ## Verification
 - [x] Previous native backend (a298da7) passed Windows, macOS and Linux CI: https://github.com/staybrokerhelp-web/envforge/actions/runs/46176974256
-- [ ] Verify the consolidated signed-catalog implementation and new regression on the final commit; all three platform jobs must pass.
+- [x] Consolidated signed-catalog implementation CI succeeded on all three platforms at cecb8f6: https://github.com/staybrokerhelp-web/envforge/actions/runs/46177435529
+- [x] Implement deterministic full-environment capsules, digest-pinned offline restore into a new workspace, and native/Node.js regression source
+- [ ] Verify capsule regressions on all three platforms and Linux real-runtime workflow in the new consolidated CI run.
 - [ ] Inspect failures if any; do not mark V1 complete without successful final CI.
 
 ## Scope and limits

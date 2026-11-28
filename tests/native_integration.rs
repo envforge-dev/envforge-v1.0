@@ -166,3 +166,36 @@ fn cached_fetch_works_offline_and_checks_digest() {
     assert!(!f.run(&["fetch", "demo=1.0.0", "https://example.invalid/demo.efpkg", &hash]).status.success());
     assert!(!f.run(&["fetch", "demo=1.0.0", "http://example.invalid/demo.efpkg", &hash]).status.success());
 }
+
+#[test]
+fn capsule_is_reproducible_private_and_restores_offline() {
+    let producer = Fixture::new();
+    producer.ok(&["init"]);
+    producer.package("base", "1.0.0", "");
+    copy_binary(&producer.package("demo", "1.0.0", "base=1.0.0"));
+    producer.ok(&["add", "demo=1.0.0"]);
+    producer.ok(&["lock"]);
+    fs::write(producer.0.join(".env"), "SECRET=must-not-appear").unwrap();
+    fs::write(producer.0.join("app.js"), "private-source").unwrap();
+    let archive = producer.0.join("one.efcap");
+    let other = producer.0.join("two.efcap");
+    let hash = String::from_utf8(producer.ok(&["capsule-export", archive.to_str().unwrap()]).stdout).unwrap().trim().to_owned();
+    assert_eq!(hash.len(), 64);
+    assert_eq!(String::from_utf8(producer.ok(&["capsule-export", other.to_str().unwrap()]).stdout).unwrap().trim(), hash);
+    let bytes = fs::read(&archive).unwrap();
+    assert_eq!(bytes, fs::read(&other).unwrap());
+    assert!(!bytes.windows(b"must-not-appear".len()).any(|w| w == b"must-not-appear"));
+    assert!(!bytes.windows(b"private-source".len()).any(|w| w == b"private-source"));
+    let receiver = Fixture::new();
+    let dest = receiver.0.join("restored");
+    assert!(!receiver.run(&["capsule-restore", archive.to_str().unwrap(), &"0".repeat(64), dest.to_str().unwrap()]).status.success());
+    assert!(!dest.exists());
+    receiver.ok(&["capsule-restore", archive.to_str().unwrap(), &hash, dest.to_str().unwrap()]);
+    assert!(!dest.join(".env").exists());
+    assert!(!dest.join("app.js").exists());
+    assert_eq!(fs::read(dest.join("envforge.lock")).unwrap(), fs::read(producer.0.join("envforge.lock")).unwrap());
+    let exec = Command::new(env!("CARGO_BIN_EXE_envforge")).current_dir(&dest).args(["exec", "demo", "--version"]).output().unwrap();
+    assert!(exec.status.success());
+    assert!(String::from_utf8_lossy(&exec.stdout).contains("envforge 0.1.0"));
+    assert!(!receiver.run(&["capsule-restore", archive.to_str().unwrap(), &hash, dest.to_str().unwrap()]).status.success());
+}

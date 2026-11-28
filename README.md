@@ -83,3 +83,25 @@ runtime executable, not support for arbitrary Python/Conda distributions, npm
 packages or runtimes requiring nested directories. Such ecosystem coverage is
 outside this initial native format. The catalog, runtime and TLS tests require
 Python 3, Node.js, curl and OpenSSL in the Linux CI runner.
+
+
+## Environment Capsules — portable verified workspaces
+
+A capsule is a deterministic, platform-specific file containing the complete
+locked native package closure, canonical dependency manifest and lock.
+It excludes unrelated source files, manifest comments, environment files,
+cache and credentials; packages themselves must still be reviewed for secrets.
+No network, curl, OpenSSL or external registry is required to restore a capsule.
+
+    envforge capsule-export team.efcap
+    envforge capsule-restore team.efcap <trusted-sha256> ./new-workspace
+
+Export prints a SHA-256 digest; share that digest through a trusted channel.
+Restore requires a new directory under an existing parent. It validates the
+digest, record names, platform, package closure and lock, installs in a staging
+directory and publishes only after successful validation. It never intentionally
+overwrites an existing project. Use matching OS and CPU architecture, compatible
+host ABI and trusted package payloads. The capsule is not a sandbox, encrypted
+backup, OS image or application-source bundle. Cap: 256 MiB, 128 packages,
+128 MiB per package. No concurrent mutation support or guarantee of recovery
+after power loss. Existing registry metadata is still needed for export.

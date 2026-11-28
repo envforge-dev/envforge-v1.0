@@ -1,3 +1,4 @@
+mod capsule;
 mod catalog;
 mod bundle;
 mod solver;
@@ -277,7 +278,7 @@ fn text_arg(arg: &OsString) -> Result<&str> { Ok(arg.to_str().ok_or("expected UT
 fn execute(root: &Path, action: &str, args: &[OsString]) -> Result<u8> {
     match action {
         "help" | "--help" | "-h" if args.is_empty() => {
-            println!("EnvForge {VERSION}\nCommands: init, detect, plan, doctor, add name=version, remove name, lock, install, repair, pack <name=version> <output>, import <name=version> <bundle> <sha256>, fetch <name=version> <https-url> <sha256>, fetch-signed <catalog> <signature> <public-key> <name=version>, run <program> [args...], exec <program> [args...]");
+            println!("EnvForge {VERSION}\nCommands: init, detect, plan, doctor, add name=version, remove name, lock, install, repair, capsule-export <file>, capsule-restore <file> <sha256> <new-directory>, pack <name=version> <output>, import <name=version> <bundle> <sha256>, fetch <name=version> <https-url> <sha256>, fetch-signed <catalog> <signature> <public-key> <name=version>, run <program> [args...], exec <program> [args...]");
         }
         "--version" if args.is_empty() => println!("envforge {VERSION}"),
         "detect" if args.is_empty() => detect(root),
@@ -318,6 +319,12 @@ fn execute(root: &Path, action: &str, args: &[OsString]) -> Result<u8> {
             directory(&root.join(".envforge"))?;
             verify_environment(&environment(root, &plan), &plan)?;
             println!("Environment matches manifest, lock and local registry.");
+        }
+        "capsule-export" if args.len() == 1 => {
+            capsule::export(root, Path::new(&args[0]))?;
+        }
+        "capsule-restore" if args.len() == 3 => {
+            capsule::restore(Path::new(&args[0]), text_arg(&args[1])?, Path::new(&args[2]))?;
         }
         "pack" if args.len() == 2 => {
             bundle::pack(root, text_arg(&args[0])?, Path::new(&args[1]))?;

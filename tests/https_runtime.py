@@ -113,3 +113,14 @@ with tempfile.TemporaryDirectory(prefix="envforge-https-") as tmp:
     run(mirror, "install")
     assert run(mirror, "exec", "node", "--version") == "v" + version
     print("PASS: signed catalog, actual TLS, offline cache, real Node.js, reproducible lock")
+
+    # Transfer the full locked runtime without contacting any registry.
+    capsule = root / "node.efcap"
+    capsule_hash = run(consumer, "capsule-export", capsule)
+    assert capsule_hash == hashlib.sha256(capsule.read_bytes()).hexdigest()
+    restored = root / "restored"
+    run(root, "capsule-restore", capsule, capsule_hash, restored)
+    assert (restored / "envforge.lock").read_bytes() == lock
+    assert run(restored, "exec", "node", "-e", "console.log(7*6)") == "42"
+    assert Handler.hits == 1
+    print("PASS: verified offline full-environment capsule with real runtime")

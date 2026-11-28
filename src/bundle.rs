@@ -83,7 +83,7 @@ fn registry(root: &Path, name: &str, version: &str, create: bool) -> Result<Path
     }
     Ok(path.join(version))
 }
-pub fn pack(root: &Path, spec: &str, output: &Path) -> Result<()> {
+pub(crate) fn encode(root: &Path, spec: &str) -> Result<Vec<u8>> {
     let (name, version) = exact(spec)?;
     let package = registry(root, &name, &version, false)?;
     directory(&package)?;
@@ -101,13 +101,17 @@ pub fn pack(root: &Path, spec: &str, output: &Path) -> Result<()> {
     add_entry(&mut bytes, "deps.txt", &deps)?;
     for (n,p) in paths { add_entry(&mut bytes, &format!("bin/{n}"), &limited(&p)?)?; }
     decode(&bytes, &name, &version)?;
+    Ok(bytes)
+}
+pub fn pack(root: &Path, spec: &str, output: &Path) -> Result<()> {
+    let bytes = encode(root, spec)?;
     let mut file = OpenOptions::new().write(true).create_new(true).open(output)?;
     file.write_all(&bytes)?;
     file.sync_all()?;
     println!("{}", digest(&bytes));
     Ok(())
 }
-fn import_bytes(root: &Path, spec: &str, bytes: &[u8], expected: &str) -> Result<()> {
+pub(crate) fn import_bytes(root: &Path, spec: &str, bytes: &[u8], expected: &str) -> Result<()> {
     check_digest(expected)?;
     if bytes.len() > MAX || digest(bytes) != expected { return Err("bundle SHA-256 mismatch".into()); }
     let (name, version) = exact(spec)?;
