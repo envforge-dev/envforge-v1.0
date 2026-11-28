@@ -27,7 +27,7 @@ fn real_pixi_workflow() {
     assert_ok(forge(&["init"]));
     if root.0.join("pixi.lock").exists() { fs::remove_file(root.0.join("pixi.lock")).unwrap(); }
     assert!(!forge(&["install"]).status.success());
-    assert_ok(Command::new("pixi").current_dir(&root.0).args(["add", "python=3.12"]).output().unwrap());
+    assert_ok(forge(&["add", "python=3.12"]));
     let lock = root.0.join("pixi.lock");
     let before = fs::read(&lock).unwrap();
     assert_ok(forge(&["doctor"]));
@@ -46,4 +46,9 @@ fn real_pixi_workflow() {
     fs::write(&manifest, changed).unwrap();
     assert!(!forge(&["install"]).status.success());
     assert_eq!(fs::read(&lock).unwrap(), before);
+    fs::write(&manifest, original).unwrap();
+    assert_ok(forge(&["lock"]));
+    assert_ok(forge(&["remove", "python"]));
+    let after = fs::read_to_string(&manifest).unwrap();
+    assert!(!after.lines().any(|line| line.trim_start().starts_with("python =")));
 }
