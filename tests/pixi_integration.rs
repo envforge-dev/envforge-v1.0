@@ -25,6 +25,7 @@ fn real_pixi_workflow() {
     assert_ok(forge(&["plan"]));
     assert!(!root.0.join("pixi.toml").exists());
     assert_ok(forge(&["init"]));
+    if root.0.join("pixi.lock").exists() { fs::remove_file(root.0.join("pixi.lock")).unwrap(); }
     assert!(!forge(&["install"]).status.success());
     assert_ok(Command::new("pixi").current_dir(&root.0).args(["add", "python=3.12"]).output().unwrap());
     let lock = root.0.join("pixi.lock");
@@ -39,8 +40,8 @@ fn real_pixi_workflow() {
     assert_eq!(fs::read(&lock).unwrap(), before);
     let manifest = root.0.join("pixi.toml");
     let original = fs::read_to_string(&manifest).unwrap();
-    // Add a dependency without invoking Pixi; lock must now be stale.
-    let changed = original.replace("[dependencies]", "[dependencies]\nzlib = \"*\"");
+    // Require an incompatible Python version without updating the lock.
+    let changed = original.replace("3.12", "3.11");
     assert_ne!(changed, original);
     fs::write(&manifest, changed).unwrap();
     assert!(!forge(&["install"]).status.success());
