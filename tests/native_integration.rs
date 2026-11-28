@@ -1,11 +1,18 @@
-use std::{env, fs, path::{Path, PathBuf}, process::{Command, Output}, time::{SystemTime, UNIX_EPOCH}};
+use std::{env, fs, path::{Path, PathBuf}, process::{Command, Output}, sync::atomic::{AtomicU64, Ordering}, time::{SystemTime, UNIX_EPOCH}};
 struct Fixture(PathBuf);
 impl Fixture {
     fn new() -> Self {
-        let path = env::temp_dir().join(format!("envforge-native-{}-{}", std::process::id(),
-            SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos()));
-        fs::create_dir(&path).unwrap();
-        Self(path)
+        static NEXT: AtomicU64 = AtomicU64::new(0);
+        loop {
+            let path = env::temp_dir().join(format!("envforge-native-{}-{}-{}", std::process::id(),
+                SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos(),
+                NEXT.fetch_add(1, Ordering::Relaxed)));
+            match fs::create_dir(&path) {
+                Ok(()) => return Self(path),
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+                Err(e) => panic!("cannot create test fixture: {e}"),
+            }
+        }
     }
     fn run(&self, args: &[&str]) -> Output {
         Command::new(env!("CARGO_BIN_EXE_envforge")).current_dir(&self.0).args(args).output().unwrap()
@@ -141,4 +148,21 @@ fn bundle_roundtrip_and_explicit_repair() {
     consumer.ok(&["doctor"]);
     consumer.ok(&["exec", "demo", "--version"]);
     assert_eq!(fs::read(consumer.0.join("envforge.lock")).unwrap(), lock);
+}
+
+#[test]
+fn cached_fetch_works_offline_and_checks_digest() {
+    let producer = Fixture::new();
+    copy_binary(&producer.package("demo", "1.0.0", ""));
+    let archive = producer.0.join("demo.efpkg");
+    let hash = String::from_utf8(producer.ok(&["pack", "demo=1.0.0", archive.to_str().unwrap()]).stdout).unwrap().trim().to_owned();
+    let f = Fixture::new();
+    let cache = f.0.join(".envforge").join("cache");
+    fs::create_dir_all(&cache).unwrap();
+    let cached = cache.join(format!("{hash}.efpkg"));
+    fs::copy(&archive, &cached).unwrap();
+    f.ok(&["fetch", "demo=1.0.0", "https://example.invalid/demo.efpkg", &hash]);
+    fs::write(&cached, b"corrupt").unwrap();
+    assert!(!f.run(&["fetch", "demo=1.0.0", "https://example.invalid/demo.efpkg", &hash]).status.success());
+    assert!(!f.run(&["fetch", "demo=1.0.0", "http://example.invalid/demo.efpkg", &hash]).status.success());
 }

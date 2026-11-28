@@ -151,7 +151,7 @@ pub fn fetch(root: &Path, spec: &str, url: &str, expected: &str) -> Result<()> {
     OpenOptions::new().write(true).create_new(true).open(&temp)?;
     let result = (|| -> Result<()> {
         // curl is a transport utility only. No shell, config file, redirects or credential flags.
-        let status = Command::new("curl").args(["--disable", "--fail", "--silent", "--show-error",
+        let status = Command::new("curl").args(["--disable", "--globoff", "--fail", "--silent", "--show-error",
             "--proto", "=https", "--tlsv1.2", "--connect-timeout", "15", "--max-time", "120",
             "--max-filesize", "134217728", "--output"]).arg(&temp).arg("--").arg(url).status()?;
         if !status.success() { return Err("HTTPS package download failed".into()); }
