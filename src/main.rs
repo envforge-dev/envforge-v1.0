@@ -46,7 +46,7 @@ impl Workspace {
             return Err("No pixi.toml in current directory. Change to the workspace root or initialize one.");
         }
         if !self.lock {
-            return Err("No pixi.lock in current directory. Create it explicitly with Pixi before locked execution.");
+            return Err("No pixi.lock in current directory. Create it with envforge lock or envforge add before locked execution.");
         }
         Ok(())
     }
@@ -66,7 +66,7 @@ impl Workspace {
 }
 
 fn help() {
-    println!("EnvForge {VERSION}\nUsage: envforge <detect|plan|doctor|init|install|run|exec|help>\n  detect        Identify project manifests in current directory\n  plan          Show read-only environment readiness and next step\n  doctor        Check workspace and Pixi availability\n  init          Initialize a new Pixi workspace\n  install       Install using existing Pixi lock (no updates)\n  run <task> [args...]   Run a trusted Pixi task\n  exec <program> [args...]  Run an executable without task resolution");
+    println!("EnvForge {VERSION}\nUsage: envforge <detect|plan|doctor|init|add|remove|lock|install|run|exec|help>\n  detect        Identify project manifests in current directory\n  plan          Show read-only environment readiness and next step\n  doctor        Check workspace and Pixi availability\n  init          Initialize a new Pixi workspace\n  add <spec>...  Add Conda dependencies (updates lock)\n  remove <name>...  Remove Conda dependencies (updates lock)\n  lock          Resolve and update lock without installing\n  install       Install using existing Pixi lock (no updates)\n  run <task> [args...]   Run a trusted Pixi task\n  exec <program> [args...]  Run an executable without task resolution");
 }
 
 fn pixi_args(action: &str, args: &[OsString], workspace: &Workspace) -> Result<Vec<OsString>, &'static str> {
@@ -75,7 +75,21 @@ fn pixi_args(action: &str, args: &[OsString], workspace: &Workspace) -> Result<V
             if workspace.root.join("pixi.toml").exists() || workspace.root.join("pyproject.toml").exists() {
                 return Err("A project manifest already exists. Initialize or migrate it explicitly with Pixi.");
             }
-            Ok(vec!["init".into()])
+            Ok(vec!["init".into(), ".".into()])
+        }
+        "add" | "remove" | "lock" => {
+            if !workspace.manifest {
+                return Err("No pixi.toml in current directory. Initialize a workspace first.");
+            }
+            if (action == "lock" && !args.is_empty()) || (action != "lock" && (args.is_empty() || args.iter().any(|a| a.is_empty() || a.to_string_lossy().starts_with('-')))) {
+                return Err("Provide package specifications or names, not flags; use envforge help");
+            }
+            let mut result = vec![action.into(), "--manifest-path".into(), workspace.root.join("pixi.toml").into_os_string()];
+            if action != "lock" {
+                result.push("--".into());
+                result.extend_from_slice(args);
+            }
+            Ok(result)
         }
         "install" | "run" | "exec" => {
             if (action == "install" && !args.is_empty()) ||
@@ -128,7 +142,7 @@ fn execute(action: &str, args: &[OsString]) -> io::Result<u8> {
         }
         "help" | "--help" | "-h" if args.is_empty() => { help(); Ok(0) }
         "--version" if args.is_empty() => { println!("envforge {VERSION}"); Ok(0) }
-        "init" | "install" | "run" | "exec" => {
+        "init" | "add" | "remove" | "lock" | "install" | "run" | "exec" => {
             let workspace = Workspace::inspect(&env::current_dir()?);
             let command = match pixi_args(action, args, &workspace) {
                 Ok(command) => command,
@@ -249,10 +263,28 @@ mod tests {
     }
 
     #[test]
+    fn dependency_changes_are_explicit_and_pin_manifest() {
+        let fixture = Fixture::new();
+        assert!(pixi_args("add", &["python".into()], &Workspace::inspect(&fixture.0)).is_err());
+        fixture.write("pixi.toml");
+        let ws = Workspace::inspect(&fixture.0);
+        let args = pixi_args("add", &["python=3.12".into()], &ws).unwrap();
+        assert_eq!(args, vec![
+            OsString::from("add"), OsString::from("--manifest-path"),
+            fixture.0.join("pixi.toml").into_os_string(),
+            OsString::from("--"), OsString::from("python=3.12")
+        ]);
+        assert!(pixi_args("remove", &["--all".into()], &ws).is_err());
+        assert!(pixi_args("add", &[], &ws).is_err());
+        assert!(pixi_args("lock", &["--help".into()], &ws).is_err());
+        assert_eq!(pixi_args("lock", &[], &ws).unwrap().len(), 3);
+    }
+
+    #[test]
     fn init_refuses_existing_project_manifest() {
         let fixture = Fixture::new();
         let ws = Workspace::inspect(&fixture.0);
-        assert_eq!(pixi_args("init", &[], &ws).unwrap(), vec![OsString::from("init")]);
+        assert_eq!(pixi_args("init", &[], &ws).unwrap(), vec![OsString::from("init"), OsString::from(".")]);
         fixture.write("pyproject.toml");
         assert!(pixi_args("init", &[], &Workspace::inspect(&fixture.0)).is_err());
     }
