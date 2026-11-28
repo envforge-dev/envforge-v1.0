@@ -30,7 +30,7 @@ envforge.toml supports a single dependencies table with quoted three-part numeri
 
 ## Trust and limitations
 
-Only trusted local registries and projects. No sandbox, general-purpose language runtimes, automatic public registry discovery or a bundled trust store. SHA-256 fingerprints cover payloads and dependency metadata. A trusted lock or expected digest is still required for authenticity. Payloads are flat native executables only; no shared-library or activation-script installation. No concurrent workspace mutations are supported. Child programs inherit the process environment and can access the host. The original external-backend tests are superseded by native-backend tests. See ROADMAP.md for current verification gates.
+Only trusted local registries and projects. No sandbox, general-purpose language runtimes, automatic public registry discovery or a bundled trust store. SHA-256 fingerprints cover payloads and dependency metadata. A trusted lock or expected digest is still required for authenticity. Payloads support native executables and bounded regular-file runtime trees under lib, share and include; no symlinks or activation scripts. No concurrent workspace mutations are supported. Child programs inherit the process environment and can access the host. The original external-backend tests are superseded by native-backend tests. See ROADMAP.md for current verification gates.
 
 
 ## Native bundles and repair
@@ -41,7 +41,7 @@ The command prints the SHA-256 digest. Publish the bundle and communicate its di
     envforge import demo=1.0.0 demo.efpkg <trusted-sha256>
     envforge fetch demo=1.0.0 https://your-registry.example/demo.efpkg <trusted-sha256>
 
-Fetch uses a trusted curl executable available on PATH for HTTPS transport, with no redirect following. Package resolution, cache, archive parsing and installation remain EnvForge's own. Cached bundles are checked against the expected digest. Fetch does not discover dependencies or package URLs automatically. Import checks the digest and validates all flat paths before publishing a package. Bundles are capped at 128 MiB and 1024 entries. No compression or nested paths. Registry versions are treated as immutable by import. A detached signed catalog can authenticate the package URL and digest against an explicitly trusted publisher key; see below.
+Fetch uses a trusted curl executable available on PATH for HTTPS transport, with no redirect following. Package resolution, cache, archive parsing and installation remain EnvForge's own. Cached bundles are checked against the expected digest. Fetch does not discover dependencies or package URLs automatically. Import checks the digest and validates all flat paths before publishing a package. Bundles are capped at 128 MiB and 8193 entries. No compression, arbitrary paths, links or special files. Registry versions are treated as immutable by import. A detached signed catalog can authenticate the package URL and digest against an explicitly trusted publisher key; see below.
 
 Run envforge repair explicitly to quarantine a corrupted environment and rebuild from the still-verified local registry. This is not automatic rollback after arbitrary application failures. Do not run concurrent mutations. Existing old lock files using FNV-1a must be regenerated with envforge lock after reviewing the local registry.
 
@@ -105,3 +105,41 @@ host ABI and trusted package payloads. The capsule is not a sandbox, encrypted
 backup, OS image or application-source bundle. Cap: 256 MiB, 128 packages,
 128 MiB per package. No concurrent mutation support or guarantee of recovery
 after power loss. Existing registry metadata is still needed for export.
+
+
+## Practical runtimes and one-command start
+
+Native packages can include regular files under bin/ (flat), lib/, share/ and
+include/. Case-insensitive collisions, unsafe paths and file/directory conflicts
+are rejected. No symlinks or arbitrary install hooks. Nested files are covered
+by the lock and capsules. Bounds: 128 MiB per bundle, 8192 files, 16 path
+components; 256 MiB per capsule. Existing flat locks stay compatible; older
+EnvForge builds cannot read nested bundles.
+
+    envforge start python app.py
+    envforge start node index.js
+    envforge start
+
+With no arguments start selects a single conventional app.py, main.py, index.js
+or app.js, otherwise fails with guidance. Start requires an existing valid lock
+and locally available packages; it never downloads or rewrites the lock. It
+installs the locked generation if needed and launches the selected executable.
+A damaged generation requires explicit repair. Only execute trusted projects.
+
+For a CPython package named python, provide a compatible interpreter in
+bin/python (or bin/python.exe) and its relocatable standard library and native
+libraries. Direct Python launches set PYTHONHOME to the installed generation,
+clear PYTHONPATH, disable user-site packages and bytecode writes. Compatible
+host ABI and dynamic libraries are still required. Linux CI exercises a real
+CPython interpreter, standard-library imports, SQLite and capsule transfer.
+Windows/macOS exercise generic nested packages; real Python on these hosts
+is not yet verified. This does not implement PyPI wheels, pip/venv, npm
+resolution, automatic runtime acquisition or universal portability.
+
+## Install from this private repository
+
+With stable Rust/Cargo installed, use cargo install --locked --path . from
+a trusted clone, or sh scripts/install.sh (Unix) and
+powershell -File scripts/install.ps1 (Windows). Scripts install to a
+user-owned directory (optional destination argument); no administrator access
+is needed. Prebuilt signed binaries are not yet published.

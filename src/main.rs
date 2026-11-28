@@ -1,10 +1,11 @@
+mod payload;
 mod capsule;
 mod catalog;
 mod bundle;
 mod solver;
 use sha2::{Digest, Sha256};
 use std::{
-    collections::{BTreeMap, BTreeSet},
+    collections::BTreeMap,
     env,
     ffi::OsString,
     fs::{self, OpenOptions},
@@ -160,21 +161,16 @@ impl Plan {
         let mut plan = Self { packages: BTreeMap::new(), files: BTreeMap::new(), roots, metadata: BTreeMap::new() };
         let target = root.join("registry").join(platform());
         plan.packages = solver::solve(root, &plan.roots, pins)?;
+        let mut layout = payload::Layout::default();
         for (name, version) in &plan.packages {
             let package = target.join(name).join(version);
             let deps = checksum(&package.join("deps.txt"))?;
             plan.metadata.insert(name.clone(), deps);
-            let bin = package.join("bin");
-            directory(&bin)?;
-            for entry in fs::read_dir(bin)? {
-                let entry = entry?;
-                let filename = entry.file_name().into_string().map_err(|_| "non-UTF8 filename")?;
-                if !file_ok(&filename) { return Err(format!("invalid payload filename: {filename}").into()); }
-                let source = entry.path();
+            for (filename, source) in payload::collect(&package)? {
+                layout.add(&filename)?;
                 let fingerprint = checksum(&source)?;
-                if plan.files.insert(filename.clone(), Payload { source, fingerprint }).is_some() {
-                    return Err(format!("executable collision: {filename}").into());
-                }
+                plan.files.insert(filename, Payload { source, fingerprint });
+                if plan.files.len() > payload::MAX_FILES { return Err("too many environment files".into()); }
             }
         }
         Ok(plan)
@@ -185,7 +181,10 @@ impl Plan {
         for (n, v) in &self.roots { s.push_str(&format!("root {n} {v}\n")); }
         for (n, v) in &self.packages { s.push_str(&format!("package {n} {v}\n")); }
         for (n, hash) in &self.metadata { s.push_str(&format!("metadata {n} {hash}\n")); }
-        for (n, p) in &self.files { s.push_str(&format!("file {n} {}\n", p.fingerprint)); }
+        for (n, p) in &self.files {
+            let label = n.strip_prefix("bin/").unwrap_or(n);
+            s.push_str(&format!("file {label} {}\n", p.fingerprint));
+        }
         s
     }
 }
@@ -215,20 +214,15 @@ fn environment(root: &Path, plan: &Plan) -> PathBuf {
 
 fn verify_environment(path: &Path, plan: &Plan) -> Result<()> {
     directory(path)?;
-    let bin = path.join("bin");
-    directory(&bin)?;
     if read_regular(&path.join(LOCK))? != plan.lock_text().as_bytes() {
         return Err("installed lock mismatch".into());
     }
-    let mut found = BTreeSet::new();
-    for entry in fs::read_dir(&bin)? {
-        let entry = entry?;
-        let name = entry.file_name().into_string().map_err(|_| "invalid installed filename")?;
-        let payload = plan.files.get(&name).ok_or("unexpected installed payload")?;
-        if checksum(&entry.path())? != payload.fingerprint { return Err("installed payload changed".into()); }
-        found.insert(name);
+    let files = payload::collect(path)?;
+    if files.len() != plan.files.len() { return Err("installed payload missing or unexpected".into()); }
+    for (name, path) in files {
+        let expected = plan.files.get(&name).ok_or("unexpected installed payload")?;
+        if checksum(&path)? != expected.fingerprint { return Err("installed payload changed".into()); }
     }
-    if found.len() != plan.files.len() { return Err("installed payload missing".into()); }
     Ok(())
 }
 
@@ -246,12 +240,13 @@ fn install(root: &Path, plan: &Plan) -> Result<PathBuf> {
         let bin = stage.join("bin");
         fs::create_dir(&bin)?;
         for (name, payload) in &plan.files {
-            let target = bin.join(name);
+            let target = stage.join(name);
+            fs::create_dir_all(target.parent().ok_or("missing payload parent")?)?;
             fs::copy(&payload.source, &target)?;
             #[cfg(unix)]
             {
                 use std::os::unix::fs::PermissionsExt;
-                fs::set_permissions(&target, fs::Permissions::from_mode(0o755))?;
+                fs::set_permissions(&target, fs::Permissions::from_mode(if name.starts_with("bin/") { 0o755 } else { 0o644 }))?;
             }
         }
         fs::write(stage.join(LOCK), plan.lock_text())?;
@@ -275,10 +270,48 @@ fn detect(root: &Path) {
 
 fn text_arg(arg: &OsString) -> Result<&str> { Ok(arg.to_str().ok_or("expected UTF-8 argument")?) }
 
+
+fn infer_entry(root: &Path) -> Result<Vec<OsString>> {
+    let mut candidates = Vec::new();
+    for (program, entry) in [("python","app.py"), ("python","main.py"), ("node","index.js"), ("node","app.js")] {
+        if fs::symlink_metadata(root.join(entry)).map(|m| m.file_type().is_file()).unwrap_or(false) {
+            candidates.push(vec![OsString::from(program), OsString::from(entry)]);
+        }
+    }
+    if candidates.len() != 1 { return Err("no unique conventional entry point; use envforge start <program> [args...]".into()); }
+    Ok(candidates.remove(0))
+}
+fn executable_name(plan: &Plan, arg: &OsString) -> Result<String> {
+    let name = text_arg(arg)?;
+    if !file_ok(name) { return Err("expected a simple installed executable name".into()); }
+    let mut filename = name.to_owned();
+    if cfg!(windows) && !filename.ends_with(".exe") { filename.push_str(".exe"); }
+    if !plan.files.contains_key(&format!("bin/{filename}")) { return Err("executable not present in locked environment".into()); }
+    Ok(filename)
+}
+fn launch(root: &Path, plan: &Plan, args: &[OsString]) -> Result<u8> {
+    let filename = executable_name(plan, &args[0])?;
+    let dest = environment(root, plan);
+    directory(&root.join(".envforge"))?;
+    verify_environment(&dest, plan)?;
+    let bin = dest.join("bin");
+    let program = bin.join(&filename);
+    let mut paths = vec![bin];
+    if let Some(path) = env::var_os("PATH") { paths.extend(env::split_paths(&path)); }
+    let mut cmd = Command::new(program);
+    cmd.args(&args[1..]).current_dir(root).env("PATH", env::join_paths(paths)?);
+    if plan.packages.contains_key("python") && (filename == "python" || filename == "python.exe" || filename == "python3") {
+        cmd.env("PYTHONHOME", &dest).env_remove("PYTHONPATH")
+            .env("PYTHONNOUSERSITE", "1").env("PYTHONDONTWRITEBYTECODE", "1");
+    }
+    let status = cmd.status()?;
+    Ok(status.code().and_then(|c| u8::try_from(c).ok()).unwrap_or(1))
+}
+
 fn execute(root: &Path, action: &str, args: &[OsString]) -> Result<u8> {
     match action {
         "help" | "--help" | "-h" if args.is_empty() => {
-            println!("EnvForge {VERSION}\nCommands: init, detect, plan, doctor, add name=version, remove name, lock, install, repair, capsule-export <file>, capsule-restore <file> <sha256> <new-directory>, pack <name=version> <output>, import <name=version> <bundle> <sha256>, fetch <name=version> <https-url> <sha256>, fetch-signed <catalog> <signature> <public-key> <name=version>, run <program> [args...], exec <program> [args...]");
+            println!("EnvForge {VERSION}\nCommands: init, detect, plan, doctor, add name=version, remove name, lock, install, start [program args...], repair, capsule-export <file>, capsule-restore <file> <sha256> <new-directory>, pack <name=version> <output>, import <name=version> <bundle> <sha256>, fetch <name=version> <https-url> <sha256>, fetch-signed <catalog> <signature> <public-key> <name=version>, run <program> [args...], exec <program> [args...]");
         }
         "--version" if args.is_empty() => println!("envforge {VERSION}"),
         "detect" if args.is_empty() => detect(root),
@@ -361,23 +394,16 @@ fn execute(root: &Path, action: &str, args: &[OsString]) -> Result<u8> {
             let plan = locked_plan(root)?;
             println!("Installed {}", install(root, &plan)?.display());
         }
-        "run" | "exec" if !args.is_empty() => {
-            let name = text_arg(&args[0])?;
-            if !file_ok(name) { return Err("expected a simple installed executable name".into()); }
+        "start" => {
+            let command = if args.is_empty() { infer_entry(root)? } else { args.to_vec() };
             let plan = locked_plan(root)?;
-            let dest = environment(root, &plan);
-            directory(&root.join(".envforge"))?;
-            verify_environment(&dest, &plan)?;
-            let mut filename = name.to_owned();
-            if cfg!(windows) && !filename.ends_with(".exe") { filename.push_str(".exe"); }
-            if !plan.files.contains_key(&filename) { return Err("executable not present in locked environment".into()); }
-            let bin = dest.join("bin");
-            let program = bin.join(filename);
-            let mut paths = vec![bin];
-            if let Some(path) = env::var_os("PATH") { paths.extend(env::split_paths(&path)); }
-            let status = Command::new(program).args(&args[1..]).current_dir(root)
-                .env("PATH", env::join_paths(paths)?).status()?;
-            return Ok(status.code().and_then(|c| u8::try_from(c).ok()).unwrap_or(1));
+            executable_name(&plan, &command[0])?;
+            install(root, &plan)?;
+            return launch(root, &plan, &command);
+        }
+        "run" | "exec" if !args.is_empty() => {
+            let plan = locked_plan(root)?;
+            return launch(root, &plan, args);
         }
         _ => return Err("invalid command; use envforge help".into()),
     }

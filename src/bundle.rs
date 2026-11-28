@@ -1,12 +1,12 @@
-//! EnvForge flat native bundle format. No links, nested paths or executable hooks.
-use super::{directory, ensure_directory, file_ok, nonce, parse_requirements,
+//! EnvForge regular-file native bundle format. No links or executable hooks.
+use super::{directory, ensure_directory, payload, nonce, parse_requirements,
     platform, read_regular, requirement, version_ok, Result};
 use sha2::{Digest, Sha256};
 use std::{collections::BTreeMap, fs::{self, OpenOptions}, io::{Read, Write}, path::{Path, PathBuf}, process::Command};
 
 const MAGIC: &str = "ENVFORGE-BUNDLE-1";
 const MAX: usize = 128 * 1024 * 1024;
-const MAX_ENTRIES: usize = 1024;
+const MAX_ENTRIES: usize = payload::MAX_FILES + 1;
 
 fn exact(spec: &str) -> Result<(String, String)> {
     let (n,v) = requirement(spec)?;
@@ -36,7 +36,7 @@ fn limited(path: &Path) -> Result<Vec<u8>> {
     Ok(bytes)
 }
 fn entry_ok(name: &str) -> bool {
-    name == "deps.txt" || name.strip_prefix("bin/").map_or(false, file_ok)
+    name == "deps.txt" || payload::valid(name)
 }
 fn line<'a>(bytes: &mut &'a [u8]) -> Result<&'a str> {
     let len = bytes.iter().take(512).position(|b| *b == b'\n').ok_or("invalid bundle header")?;
@@ -50,10 +50,12 @@ fn decode<'a>(mut bytes: &'a [u8], name: &str, version: &str) -> Result<BTreeMap
         return Err("bundle package or platform mismatch".into());
     }
     let mut entries = BTreeMap::new();
+    let mut layout = payload::Layout::default();
     while !bytes.is_empty() {
         let header = line(&mut bytes)?;
         let (path, length) = header.split_once(' ').ok_or("invalid entry header")?;
         if !entry_ok(path) { return Err("unsafe archive path".into()); }
+        if path != "deps.txt" { layout.add(path)?; }
         let length: usize = length.parse()?;
         if length >= bytes.len() || bytes[length] != b'\n' { return Err("truncated bundle".into()); }
         if entries.insert(path.to_owned(), &bytes[..length]).is_some() || entries.len() > MAX_ENTRIES {
@@ -88,18 +90,10 @@ pub(crate) fn encode(root: &Path, spec: &str) -> Result<Vec<u8>> {
     let package = registry(root, &name, &version, false)?;
     directory(&package)?;
     let deps = limited(&package.join("deps.txt"))?;
-    let bin = package.join("bin");
-    directory(&bin)?;
-    let mut paths = BTreeMap::new();
-    for entry in fs::read_dir(bin)? {
-        let entry = entry?;
-        let n = entry.file_name().into_string().map_err(|_| "non UTF-8 name")?;
-        if !file_ok(&n) || paths.len() >= MAX_ENTRIES - 1 { return Err("invalid package payload".into()); }
-        paths.insert(n, entry.path());
-    }
+    let paths = payload::collect(&package)?;
     let mut bytes = format!("{MAGIC}\n{} {name} {version}\n", platform()).into_bytes();
     add_entry(&mut bytes, "deps.txt", &deps)?;
-    for (n,p) in paths { add_entry(&mut bytes, &format!("bin/{n}"), &limited(&p)?)?; }
+    for (n,p) in paths { add_entry(&mut bytes, &n, &limited(&p)?)?; }
     decode(&bytes, &name, &version)?;
     Ok(bytes)
 }
@@ -119,11 +113,12 @@ pub(crate) fn import_bytes(root: &Path, spec: &str, bytes: &[u8], expected: &str
     let dest = registry(root, &name, &version, true)?;
     if fs::symlink_metadata(&dest).is_ok() {
         directory(&dest)?;
-        directory(&dest.join("bin"))?;
+        let existing = payload::collect(&dest)?;
         for (n,data) in &entries {
+            if n != "deps.txt" && !existing.contains_key(n) { return Err("missing existing payload".into()); }
             if read_regular(&dest.join(n))?.as_slice() != *data { return Err("existing package differs; immutable version".into()); }
         }
-        if fs::read_dir(dest.join("bin"))?.count() != entries.len()-1 { return Err("existing package has unexpected payloads".into()); }
+        if existing.len() != entries.len()-1 { return Err("existing package has unexpected payloads".into()); }
         return Ok(());
     }
     let stage = dest.with_file_name(format!("stage-{}", nonce()));
@@ -131,7 +126,9 @@ pub(crate) fn import_bytes(root: &Path, spec: &str, bytes: &[u8], expected: &str
     let result = (|| -> Result<()> {
         fs::create_dir(stage.join("bin"))?;
         for (path,data) in entries {
-            let mut file = OpenOptions::new().write(true).create_new(true).open(stage.join(path))?;
+            let target = stage.join(path);
+            fs::create_dir_all(target.parent().ok_or("missing archive parent")?)?;
+            let mut file = OpenOptions::new().write(true).create_new(true).open(target)?;
             file.write_all(data)?;
             file.sync_all()?;
         }

@@ -199,3 +199,46 @@ fn capsule_is_reproducible_private_and_restores_offline() {
     assert!(String::from_utf8_lossy(&exec.stdout).contains("envforge 0.1.0"));
     assert!(!receiver.run(&["capsule-restore", archive.to_str().unwrap(), &hash, dest.to_str().unwrap()]).status.success());
 }
+
+#[test]
+fn nested_runtime_roundtrip_and_start() {
+    let f = Fixture::new();
+    f.ok(&["init"]);
+    let p = f.package("demo", "1.0.0", "");
+    copy_binary(&p);
+    fs::create_dir_all(p.join("lib/runtime")).unwrap();
+    fs::write(p.join("lib/runtime/__init__.py"), b"hello").unwrap();
+    f.ok(&["add", "demo=1.0.0"]);
+    f.ok(&["lock"]);
+    let lock = fs::read(f.0.join("envforge.lock")).unwrap();
+    assert!(String::from_utf8_lossy(&lock).contains("lib/runtime/__init__.py"));
+    f.ok(&["start", "demo", "--version"]);
+    let archive = f.0.join("runtime.efpkg");
+    let hash = String::from_utf8(f.ok(&["pack", "demo=1.0.0", archive.to_str().unwrap()]).stdout).unwrap().trim().to_owned();
+    let other = Fixture::new();
+    other.ok(&["init"]);
+    other.ok(&["import", "demo=1.0.0", archive.to_str().unwrap(), &hash]);
+    other.ok(&["add", "demo=1.0.0"]);
+    other.ok(&["lock"]);
+    assert_eq!(fs::read(other.0.join("envforge.lock")).unwrap(), lock);
+    other.ok(&["start", "demo", "--version"]);
+    let generation = fs::read_dir(other.0.join(".envforge")).unwrap().next().unwrap().unwrap().path();
+    fs::write(generation.join("lib/runtime/__init__.py"), b"tampered").unwrap();
+    assert!(!other.run(&["start", "demo", "--version"]).status.success());
+    assert_eq!(fs::read(other.0.join("envforge.lock")).unwrap(), lock);
+    other.ok(&["repair"]);
+    other.ok(&["doctor"]);
+}
+
+#[test]
+fn ambiguous_start_and_missing_lock_are_safe() {
+    let f = Fixture::new();
+    f.ok(&["init"]);
+    fs::write(f.0.join("app.py"), "raise Exception()").unwrap();
+    fs::write(f.0.join("index.js"), "throw Error()").unwrap();
+    assert!(!f.run(&["start"]).status.success());
+    assert!(!f.0.join(".envforge").exists());
+    fs::remove_file(f.0.join("index.js")).unwrap();
+    assert!(!f.run(&["start"]).status.success());
+    assert!(!f.0.join("envforge.lock").exists());
+}
