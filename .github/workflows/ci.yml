@@ -19,7 +19,7 @@ jobs:
         with:
           pixi-version: v0.82.0
           run-install: false
-      - run: cargo +stable test
+      - run: cargo +stable test --locked
         env:
           ENVFORGE_TEST_PIXI: "1"
-      - run: cargo +stable build --release
+      - run: cargo +stable build --release --locked
