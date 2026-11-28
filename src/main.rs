@@ -1,291 +1,378 @@
 use std::{
+    collections::{BTreeMap, BTreeSet},
     env,
     ffi::OsString,
-    io,
+    fs::{self, OpenOptions},
+    io::{self, Read, Write},
     path::{Path, PathBuf},
     process::{Command, ExitCode},
+    sync::atomic::{AtomicU64, Ordering},
+    time::{SystemTime, UNIX_EPOCH},
 };
 
+type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
+type Requirements = BTreeMap<String, String>;
+const MANIFEST: &str = "envforge.toml";
+const LOCK: &str = "envforge.lock";
 const VERSION: &str = env!("CARGO_PKG_VERSION");
 
-fn detect(root: &Path) -> Vec<&'static str> {
-    let markers = [
-        ("pixi.toml", "Pixi"),
-        ("pyproject.toml", "Python"),
-        ("requirements.txt", "Python requirements"),
-        ("Cargo.toml", "Rust"),
-        ("package.json", "Node.js"),
-        ("composer.json", "PHP"),
-        ("pubspec.yaml", "Dart/Flutter"),
-        ("Dockerfile", "Docker"),
-        ("compose.yaml", "Docker Compose"),
-        ("docker-compose.yml", "Docker Compose"),
-        ("go.mod", "Go"),
-    ];
-    markers.iter().filter_map(|(file, name)| root.join(file).is_file().then_some(*name)).collect()
+fn platform() -> String { format!("{}-{}", env::consts::OS, env::consts::ARCH) }
+
+fn name_ok(s: &str) -> bool {
+    !s.is_empty() && s.len() <= 80 && s.as_bytes()[0].is_ascii_lowercase()
+        && s.bytes().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == b'-' || c == b'_')
+        && !reserved(s)
+}
+
+fn reserved(s: &str) -> bool {
+    let stem = s.split('.').next().unwrap_or("").to_ascii_lowercase();
+    matches!(stem.as_str(), "con" | "prn" | "aux" | "nul")
+        || (stem.len() == 4 && (stem.starts_with("com") || stem.starts_with("lpt"))
+            && stem.as_bytes()[3].is_ascii_digit())
+}
+
+fn version_ok(s: &str) -> bool {
+    s.len() <= 64 && s.split('.').count() == 3
+        && s.split('.').all(|p| !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit())
+            && (p.len() == 1 || !p.starts_with('0')) && p.parse::<u32>().is_ok())
+}
+
+fn file_ok(s: &str) -> bool {
+    !s.is_empty() && s.len() <= 100 && s.as_bytes()[0].is_ascii_alphanumeric()
+        && !s.ends_with('.') && !reserved(s)
+        && s.bytes().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || b"-_.".contains(&c))
+}
+
+fn requirement(s: &str) -> Result<(String, String)> {
+    let (name, version) = s.split_once('=').ok_or("expected name=1.2.3")?;
+    if !name_ok(name) || !version_ok(version) {
+        return Err("invalid package name or exact three-part version".into());
+    }
+    Ok((name.into(), version.into()))
+}
+
+fn read_regular(path: &Path) -> Result<Vec<u8>> {
+    if !fs::symlink_metadata(path)?.file_type().is_file() {
+        return Err(format!("not a regular file: {}", path.display()).into());
+    }
+    Ok(fs::read(path)?)
+}
+
+fn directory(path: &Path) -> Result<()> {
+    if !fs::symlink_metadata(path)?.file_type().is_dir() {
+        return Err(format!("not a real directory: {}", path.display()).into());
+    }
+    Ok(())
+}
+
+fn ensure_directory(path: &Path) -> Result<()> {
+    match fs::create_dir(path) {
+        Ok(()) => Ok(()),
+        Err(e) if e.kind() == io::ErrorKind::AlreadyExists => directory(path),
+        Err(e) => Err(e.into()),
+    }
+}
+
+fn parse_requirements(text: &str) -> Result<Requirements> {
+    let mut result = Requirements::new();
+    for line in text.lines() {
+        let line = line.trim();
+        if line.is_empty() || line.starts_with('#') { continue; }
+        let (n, v) = requirement(line)?;
+        if result.insert(n, v).is_some() { return Err("duplicate dependency".into()); }
+    }
+    Ok(result)
+}
+
+fn manifest_text(reqs: &Requirements) -> String {
+    let mut s = String::from("[dependencies]\n");
+    for (n, v) in reqs { s.push_str(&format!("{n} = \"{v}\"\n")); }
+    s
+}
+
+// Deliberately narrow TOML subset: one dependencies table, quoted exact versions.
+fn read_manifest(root: &Path) -> Result<Requirements> {
+    let data = String::from_utf8(read_regular(&root.join(MANIFEST))?)?;
+    let mut lines = data.lines().map(str::trim).filter(|l| !l.is_empty() && !l.starts_with('#'));
+    if lines.next() != Some("[dependencies]") { return Err("expected [dependencies] table".into()); }
+    let mut normalized = String::new();
+    for line in lines {
+        let (n, v) = line.split_once('=').ok_or("invalid manifest line")?;
+        let v = v.trim().strip_prefix('"').and_then(|v| v.strip_suffix('"')).ok_or("expected quoted exact version")?;
+        normalized.push_str(&format!("{}={}\n", n.trim(), v));
+    }
+    parse_requirements(&normalized)
+}
+
+fn nonce() -> String {
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    format!("{}-{}-{}", std::process::id(),
+        SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_nanos(),
+        NEXT.fetch_add(1, Ordering::Relaxed))
+}
+
+fn atomic_write(path: &Path, data: &[u8]) -> Result<()> {
+    // Existing links are not valid project metadata.
+    match fs::symlink_metadata(path) {
+        Ok(m) if !m.file_type().is_file() => return Err("refusing to replace non-regular metadata".into()),
+        Ok(_) => (),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => (),
+        Err(e) => return Err(e.into()),
+    }
+    let temp = path.with_extension(format!("tmp-{}", nonce()));
+    let mut file = OpenOptions::new().write(true).create_new(true).open(&temp)?;
+    let written = file.write_all(data).and_then(|_| file.sync_all());
+    drop(file);
+    if let Err(e) = written.and_then(|_| fs::rename(&temp, path)) {
+        let _ = fs::remove_file(&temp);
+        return Err(e.into());
+    }
+    Ok(())
+}
+
+// Non-cryptographic checksum for accidental drift only, never authenticity.
+fn checksum(path: &Path) -> Result<String> {
+    if !fs::symlink_metadata(path)?.file_type().is_file() { return Err("non-regular payload".into()); }
+    let mut file = fs::File::open(path)?;
+    let mut buffer = [0u8; 65536];
+    let mut hash = 0xcbf29ce484222325u64;
+    let mut size = 0u64;
+    loop {
+        let n = file.read(&mut buffer)?;
+        if n == 0 { break; }
+        size += n as u64;
+        for b in &buffer[..n] { hash = (hash ^ u64::from(*b)).wrapping_mul(0x100000001b3); }
+    }
+    Ok(format!("{size}:{hash:016x}"))
 }
 
 #[derive(Debug)]
-struct Workspace {
-    root: PathBuf,
-    manifest: bool,
-    lock: bool,
-}
+struct Payload { source: PathBuf, fingerprint: String }
+struct Plan { packages: Requirements, files: BTreeMap<String, Payload>, roots: Requirements }
 
-impl Workspace {
-    fn inspect(root: &Path) -> Self {
-        Self {
-            root: root.to_path_buf(),
-            manifest: root.join("pixi.toml").is_file(),
-            lock: root.join("pixi.lock").is_file(),
+impl Plan {
+    fn resolve(root: &Path, roots: Requirements) -> Result<Self> {
+        let mut plan = Self { packages: BTreeMap::new(), files: BTreeMap::new(), roots };
+        let mut pending: Vec<_> = plan.roots.clone().into_iter().collect();
+        let registry = root.join("registry");
+        let target = registry.join(platform());
+        while let Some((name, version)) = pending.pop() {
+            if let Some(previous) = plan.packages.get(&name) {
+                if previous != &version { return Err(format!("version conflict for {name}: {previous} vs {version}").into()); }
+                continue;
+            }
+            directory(&registry)?;
+            directory(&target)?;
+            let family = target.join(&name);
+            directory(&family)?;
+            let package = family.join(&version);
+            directory(&package)?;
+            let deps = String::from_utf8(read_regular(&package.join("deps.txt"))?)?;
+            pending.extend(parse_requirements(&deps)?);
+            plan.packages.insert(name, version);
+            let bin = package.join("bin");
+            directory(&bin)?;
+            for entry in fs::read_dir(bin)? {
+                let entry = entry?;
+                let filename = entry.file_name().into_string().map_err(|_| "non-UTF8 filename")?;
+                if !file_ok(&filename) { return Err(format!("invalid payload filename: {filename}").into()); }
+                let source = entry.path();
+                let fingerprint = checksum(&source)?;
+                if plan.files.insert(filename.clone(), Payload { source, fingerprint }).is_some() {
+                    return Err(format!("executable collision: {filename}").into());
+                }
+            }
         }
+        Ok(plan)
     }
 
-    fn require_locked(&self) -> Result<(), &'static str> {
-        if !self.manifest {
-            return Err("No pixi.toml in current directory. Change to the workspace root or initialize one.");
+    fn lock_text(&self) -> String {
+        let mut s = format!("envforge-lock-v1 {}\n", platform());
+        for (n, v) in &self.roots { s.push_str(&format!("root {n} {v}\n")); }
+        for (n, v) in &self.packages { s.push_str(&format!("package {n} {v}\n")); }
+        for (n, p) in &self.files { s.push_str(&format!("file {n} {}\n", p.fingerprint)); }
+        s
+    }
+}
+
+fn locked_plan(root: &Path) -> Result<Plan> {
+    let plan = Plan::resolve(root, read_manifest(root)?)?;
+    if read_regular(&root.join(LOCK))? != plan.lock_text().as_bytes() {
+        return Err("stale lock or changed registry; review and run envforge lock explicitly".into());
+    }
+    Ok(plan)
+}
+
+fn environment(root: &Path, plan: &Plan) -> PathBuf {
+    // Generation identifier uses a non-security hash of canonical lock bytes.
+    let hash = plan.lock_text().bytes().fold(0xcbf29ce484222325u64,
+        |h, b| (h ^ u64::from(b)).wrapping_mul(0x100000001b3));
+    root.join(".envforge").join(format!("env-{hash:016x}"))
+}
+
+fn verify_environment(path: &Path, plan: &Plan) -> Result<()> {
+    directory(path)?;
+    let bin = path.join("bin");
+    directory(&bin)?;
+    if read_regular(&path.join(LOCK))? != plan.lock_text().as_bytes() {
+        return Err("installed lock mismatch".into());
+    }
+    let mut found = BTreeSet::new();
+    for entry in fs::read_dir(&bin)? {
+        let entry = entry?;
+        let name = entry.file_name().into_string().map_err(|_| "invalid installed filename")?;
+        let payload = plan.files.get(&name).ok_or("unexpected installed payload")?;
+        if checksum(&entry.path())? != payload.fingerprint { return Err("installed payload changed".into()); }
+        found.insert(name);
+    }
+    if found.len() != plan.files.len() { return Err("installed payload missing".into()); }
+    Ok(())
+}
+
+fn install(root: &Path, plan: &Plan) -> Result<PathBuf> {
+    let store = root.join(".envforge");
+    ensure_directory(&store)?;
+    let dest = environment(root, plan);
+    if fs::symlink_metadata(&dest).is_ok() {
+        verify_environment(&dest, plan)?;
+        return Ok(dest);
+    }
+    let stage = store.join(format!("stage-{}", nonce()));
+    fs::create_dir(&stage)?;
+    let result = (|| -> Result<()> {
+        let bin = stage.join("bin");
+        fs::create_dir(&bin)?;
+        for (name, payload) in &plan.files {
+            let target = bin.join(name);
+            fs::copy(&payload.source, &target)?;
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                fs::set_permissions(&target, fs::Permissions::from_mode(0o755))?;
+            }
         }
-        if !self.lock {
-            return Err("No pixi.lock in current directory. Create it with envforge lock or envforge add before locked execution.");
-        }
+        fs::write(stage.join(LOCK), plan.lock_text())?;
+        verify_environment(&stage, plan)?;
+        fs::rename(&stage, &dest)?;
         Ok(())
-    }
+    })();
+    if result.is_err() { let _ = fs::remove_dir_all(&stage); }
+    result?;
+    Ok(dest)
+}
 
-    fn print_plan(&self) {
-        println!("Backend: Pixi (native)");
-        println!("Manifest: {}", if self.manifest { "present" } else { "missing" });
-        println!("Lock file: {}", if self.lock { "present" } else { "missing" });
-        let detected = detect(&self.root);
-        println!("Detected: {}", if detected.is_empty() { "none".into() } else { detected.join(", ") });
-        match self.require_locked() {
-            Ok(()) => println!("Next: envforge install (Pixi will validate lock freshness)"),
-            Err(message) => println!("Blocked: {message}"),
-        }
-        println!("Plan only: no files changed or commands executed.");
+fn detect(root: &Path) {
+    for (file, label) in [(MANIFEST, "EnvForge"), ("pyproject.toml", "Python"),
+        ("requirements.txt", "Python requirements"), ("Cargo.toml", "Rust"),
+        ("package.json", "Node.js"), ("composer.json", "PHP"),
+        ("pubspec.yaml", "Dart/Flutter"), ("Dockerfile", "Docker"), ("go.mod", "Go")] {
+        if root.join(file).is_file() { println!("{label}"); }
     }
 }
 
-fn help() {
-    println!("EnvForge {VERSION}\nUsage: envforge <detect|plan|doctor|init|add|remove|lock|install|run|exec|help>\n  detect        Identify project manifests in current directory\n  plan          Show read-only environment readiness and next step\n  doctor        Check workspace and Pixi availability\n  init          Initialize a new Pixi workspace\n  add <spec>...  Add Conda dependencies (updates lock)\n  remove <name>...  Remove Conda dependencies (updates lock)\n  lock          Resolve and update lock without installing\n  install       Install using existing Pixi lock (no updates)\n  run <task> [args...]   Run a trusted Pixi task\n  exec <program> [args...]  Run an executable without task resolution");
-}
+fn text_arg(arg: &OsString) -> Result<&str> { Ok(arg.to_str().ok_or("expected UTF-8 argument")?) }
 
-fn pixi_args(action: &str, args: &[OsString], workspace: &Workspace) -> Result<Vec<OsString>, &'static str> {
+fn execute(root: &Path, action: &str, args: &[OsString]) -> Result<u8> {
     match action {
+        "help" | "--help" | "-h" if args.is_empty() => {
+            println!("EnvForge {VERSION}\nCommands: init, detect, plan, doctor, add name=1.2.3, remove name, lock, install, run <program> [args...], exec <program> [args...]");
+        }
+        "--version" if args.is_empty() => println!("envforge {VERSION}"),
+        "detect" if args.is_empty() => detect(root),
         "init" if args.is_empty() => {
-            if workspace.root.join("pixi.toml").exists() || workspace.root.join("pyproject.toml").exists() {
-                return Err("A project manifest already exists. Initialize or migrate it explicitly with Pixi.");
-            }
-            Ok(vec!["init".into(), ".".into()])
+            let mut file = OpenOptions::new().write(true).create_new(true).open(root.join(MANIFEST))?;
+            file.write_all(manifest_text(&Requirements::new()).as_bytes())?;
+            file.sync_all()?;
         }
-        "add" | "remove" | "lock" => {
-            if !workspace.manifest {
-                return Err("No pixi.toml in current directory. Initialize a workspace first.");
+        "add" if !args.is_empty() => {
+            let mut reqs = read_manifest(root)?;
+            for arg in args {
+                let (name, version) = requirement(text_arg(arg)?)?;
+                reqs.insert(name, version);
             }
-            if (action == "lock" && !args.is_empty()) || (action != "lock" && (args.is_empty() || args.iter().any(|a| a.is_empty() || a.to_string_lossy().starts_with('-')))) {
-                return Err("Provide package specifications or names, not flags; use envforge help");
-            }
-            let mut result = vec![action.into(), "--manifest-path".into(), workspace.root.join("pixi.toml").into_os_string()];
-            if action != "lock" {
-                result.push("--".into());
-                result.extend_from_slice(args);
-            }
-            Ok(result)
+            Plan::resolve(root, reqs.clone())?;
+            atomic_write(&root.join(MANIFEST), manifest_text(&reqs).as_bytes())?;
+            println!("Manifest updated. Run envforge lock, then envforge install.");
         }
-        "install" | "run" | "exec" => {
-            if (action == "install" && !args.is_empty()) ||
-                (action != "install" && (args.is_empty() || args[0].is_empty() || args[0].to_string_lossy().starts_with('-'))) {
-                return Err("Invalid command arguments; use envforge help");
+        "remove" if !args.is_empty() => {
+            let mut reqs = read_manifest(root)?;
+            for arg in args {
+                let name = text_arg(arg)?;
+                if reqs.remove(name).is_none() { return Err(format!("not a direct dependency: {name}").into()); }
             }
-            workspace.require_locked()?;
-            let mut result = vec![
-                if action == "install" { "install".into() } else { "run".into() },
-                "--locked".into(),
-                "--manifest-path".into(),
-                workspace.root.join("pixi.toml").into_os_string(),
-            ];
-            if action == "exec" {
-                result.push("--executable".into());
-            }
-            if action != "install" {
-                result.push("--".into());
-                result.extend_from_slice(args);
-            }
-            Ok(result)
-        }
-        _ => Err("Invalid command arguments; use envforge help"),
-    }
-}
-
-fn execute(action: &str, args: &[OsString]) -> io::Result<u8> {
-    match action {
-        "detect" if args.is_empty() => {
-            let found = detect(&env::current_dir()?);
-            if found.is_empty() { println!("No supported project manifest found."); }
-            for item in found { println!("{item}"); }
-            Ok(0)
+            atomic_write(&root.join(MANIFEST), manifest_text(&reqs).as_bytes())?;
+            println!("Manifest updated. Run envforge lock, then envforge install.");
         }
         "plan" if args.is_empty() => {
-            Workspace::inspect(&env::current_dir()?).print_plan();
-            Ok(0)
+            let plan = Plan::resolve(root, read_manifest(root)?)?;
+            print!("{}", plan.lock_text());
+        }
+        "lock" if args.is_empty() => {
+            let plan = Plan::resolve(root, read_manifest(root)?)?;
+            atomic_write(&root.join(LOCK), plan.lock_text().as_bytes())?;
         }
         "doctor" if args.is_empty() => {
-            let workspace = Workspace::inspect(&env::current_dir()?);
-            workspace.print_plan();
-            let pixi = Command::new("pixi").arg("--version").output();
-            let available = matches!(pixi, Ok(ref output) if output.status.success());
-            if available {
-                println!("Pixi: available");
-            } else {
-                eprintln!("Pixi unavailable. Install from https://pixi.sh/ and check PATH.");
-            }
-            Ok(if available && workspace.require_locked().is_ok() { 0 } else { 1 })
+            let plan = locked_plan(root)?;
+            directory(&root.join(".envforge"))?;
+            verify_environment(&environment(root, &plan), &plan)?;
+            println!("Environment matches manifest, lock and local registry.");
         }
-        "help" | "--help" | "-h" if args.is_empty() => { help(); Ok(0) }
-        "--version" if args.is_empty() => { println!("envforge {VERSION}"); Ok(0) }
-        "init" | "add" | "remove" | "lock" | "install" | "run" | "exec" => {
-            let workspace = Workspace::inspect(&env::current_dir()?);
-            let command = match pixi_args(action, args, &workspace) {
-                Ok(command) => command,
-                Err(message) => { eprintln!("{message}"); return Ok(2); }
-            };
-            let status = Command::new("pixi").current_dir(&workspace.root).args(command).status()?;
-            Ok(status.code().and_then(|c| u8::try_from(c).ok()).unwrap_or(1))
+        "install" if args.is_empty() => {
+            let plan = locked_plan(root)?;
+            println!("Installed {}", install(root, &plan)?.display());
         }
-        _ => { eprintln!("Unknown command or arguments."); help(); Ok(2) }
+        "run" | "exec" if !args.is_empty() => {
+            let name = text_arg(&args[0])?;
+            if !file_ok(name) { return Err("expected a simple installed executable name".into()); }
+            let plan = locked_plan(root)?;
+            let dest = environment(root, &plan);
+            directory(&root.join(".envforge"))?;
+            verify_environment(&dest, &plan)?;
+            let mut filename = name.to_owned();
+            if cfg!(windows) && !filename.ends_with(".exe") { filename.push_str(".exe"); }
+            if !plan.files.contains_key(&filename) { return Err("executable not present in locked environment".into()); }
+            let bin = dest.join("bin");
+            let program = bin.join(filename);
+            let mut paths = vec![bin];
+            if let Some(path) = env::var_os("PATH") { paths.extend(env::split_paths(&path)); }
+            let status = Command::new(program).args(&args[1..]).current_dir(root)
+                .env("PATH", env::join_paths(paths)?).status()?;
+            return Ok(status.code().and_then(|c| u8::try_from(c).ok()).unwrap_or(1));
+        }
+        _ => return Err("invalid command; use envforge help".into()),
     }
+    Ok(0)
 }
 
 fn main() -> ExitCode {
     let mut args = env::args_os().skip(1);
     let action = args.next().unwrap_or_else(|| "help".into());
-    let rest: Vec<_> = args.collect();
-    match execute(&action.to_string_lossy(), &rest) {
+    let args: Vec<_> = args.collect();
+    let result = (|| execute(&env::current_dir()?, text_arg(&action)?, &args))();
+    match result {
         Ok(code) => ExitCode::from(code),
-        Err(err) => { eprintln!("EnvForge: {err}"); ExitCode::FAILURE }
+        Err(e) => { eprintln!("EnvForge: {e}"); ExitCode::FAILURE }
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::{fs, sync::atomic::{AtomicUsize, Ordering}};
-
-    struct Fixture(PathBuf);
-    impl Fixture {
-        fn new() -> Self {
-            static NEXT: AtomicUsize = AtomicUsize::new(0);
-            loop {
-                let path = env::temp_dir().join(format!("envforge-test-{}-{}", std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed)));
-                match fs::create_dir(&path) {
-                    Ok(()) => return Self(path),
-                    Err(e) if e.kind() == io::ErrorKind::AlreadyExists => continue,
-                    Err(e) => panic!("fixture: {e}"),
-                }
-            }
+    #[test]
+    fn validates_names_versions_and_paths() {
+        assert!(requirement("python=3.12.0").is_ok());
+        for input in ["../python=3.12.0", "python=3.12", "python=*", "con=1.0.0", "x=01.0.0"] {
+            assert!(requirement(input).is_err(), "{input}");
         }
-        fn write(&self, name: &str) { fs::write(self.0.join(name), "").unwrap(); }
-        fn locked(&self) -> Workspace {
-            self.write("pixi.toml");
-            self.write("pixi.lock");
-            Workspace::inspect(&self.0)
-        }
+        for name in ["../tool", "con.exe", "tool.", "tool:bad", "TOOL"] { assert!(!file_ok(name)); }
     }
-    impl Drop for Fixture {
-        fn drop(&mut self) { let _ = fs::remove_dir_all(&self.0); }
-    }
-
     #[test]
-    fn detects_rust_workspace() {
-        assert!(detect(Path::new(env!("CARGO_MANIFEST_DIR"))).contains(&"Rust"));
+    fn rejects_duplicate_requirements() {
+        assert!(parse_requirements("a=1.0.0\na=2.0.0\n").is_err());
     }
-
     #[test]
-    fn detects_multiple_manifests() {
-        let fixture = Fixture::new();
-        fixture.write("package.json");
-        fixture.write("go.mod");
-        assert_eq!(detect(&fixture.0), vec!["Node.js", "Go"]);
-    }
-
-    #[test]
-    fn locked_install_pins_manifest() {
-        let fixture = Fixture::new();
-        let ws = fixture.locked();
-        assert_eq!(pixi_args("install", &[], &ws).unwrap(), vec![
-            OsString::from("install"), OsString::from("--locked"),
-            OsString::from("--manifest-path"), fixture.0.join("pixi.toml").into_os_string()
-        ]);
-    }
-
-    #[test]
-    fn rejects_missing_manifest_and_lock() {
-        let fixture = Fixture::new();
-        assert!(pixi_args("install", &[], &Workspace::inspect(&fixture.0)).is_err());
-        fixture.write("pixi.toml");
-        assert!(pixi_args("run", &["test".into()], &Workspace::inspect(&fixture.0)).is_err());
-    }
-
-    #[test]
-    fn does_not_select_parent_workspace() {
-        let fixture = Fixture::new();
-        fixture.locked();
-        let child = fixture.0.join("child");
-        fs::create_dir(&child).unwrap();
-        assert!(Workspace::inspect(&child).require_locked().is_err());
-    }
-
-    #[test]
-    fn rejects_invalid_arguments() {
-        let fixture = Fixture::new();
-        let ws = fixture.locked();
-        assert!(pixi_args("run", &[], &ws).is_err());
-        assert!(pixi_args("run", &["--help".into()], &ws).is_err());
-        assert!(pixi_args("exec", &["".into()], &ws).is_err());
-        assert!(pixi_args("install", &["--force".into()], &ws).is_err());
-    }
-
-    #[test]
-    fn forwards_task_arguments() {
-        let fixture = Fixture::new();
-        let ws = fixture.locked();
-        let args = vec![OsString::from("python"), OsString::from("hello world.py")];
-        let result = pixi_args("run", &args, &ws).unwrap();
-        assert_eq!(&result[5..], args.as_slice());
-    }
-
-    #[test]
-    fn exec_bypasses_task_resolution() {
-        let fixture = Fixture::new();
-        let ws = fixture.locked();
-        let result = pixi_args("exec", &["python".into(), "--version".into()], &ws).unwrap();
-        assert_eq!(result[4], OsString::from("--executable"));
-        assert_eq!(result[5], OsString::from("--"));
-    }
-
-    #[test]
-    fn dependency_changes_are_explicit_and_pin_manifest() {
-        let fixture = Fixture::new();
-        assert!(pixi_args("add", &["python".into()], &Workspace::inspect(&fixture.0)).is_err());
-        fixture.write("pixi.toml");
-        let ws = Workspace::inspect(&fixture.0);
-        let args = pixi_args("add", &["python=3.12".into()], &ws).unwrap();
-        assert_eq!(args, vec![
-            OsString::from("add"), OsString::from("--manifest-path"),
-            fixture.0.join("pixi.toml").into_os_string(),
-            OsString::from("--"), OsString::from("python=3.12")
-        ]);
-        assert!(pixi_args("remove", &["--all".into()], &ws).is_err());
-        assert!(pixi_args("add", &[], &ws).is_err());
-        assert!(pixi_args("lock", &["--help".into()], &ws).is_err());
-        assert_eq!(pixi_args("lock", &[], &ws).unwrap().len(), 3);
-    }
-
-    #[test]
-    fn init_refuses_existing_project_manifest() {
-        let fixture = Fixture::new();
-        let ws = Workspace::inspect(&fixture.0);
-        assert_eq!(pixi_args("init", &[], &ws).unwrap(), vec![OsString::from("init"), OsString::from(".")]);
-        fixture.write("pyproject.toml");
-        assert!(pixi_args("init", &[], &Workspace::inspect(&fixture.0)).is_err());
+    fn canonical_manifest_is_sorted() {
+        let reqs = parse_requirements("z=1.0.0\na=2.0.0\n").unwrap();
+        assert_eq!(manifest_text(&reqs), "[dependencies]\na = \"2.0.0\"\nz = \"1.0.0\"\n");
     }
 }

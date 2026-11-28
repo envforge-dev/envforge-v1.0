@@ -1,0 +1,95 @@
+use std::{env, fs, path::{Path, PathBuf}, process::{Command, Output}, time::{SystemTime, UNIX_EPOCH}};
+struct Fixture(PathBuf);
+impl Fixture {
+    fn new() -> Self {
+        let path = env::temp_dir().join(format!("envforge-native-{}-{}", std::process::id(),
+            SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos()));
+        fs::create_dir(&path).unwrap();
+        Self(path)
+    }
+    fn run(&self, args: &[&str]) -> Output {
+        Command::new(env!("CARGO_BIN_EXE_envforge")).current_dir(&self.0).args(args).output().unwrap()
+    }
+    fn ok(&self, args: &[&str]) -> Output {
+        let o = self.run(args);
+        assert!(o.status.success(), "{args:?}: {}", String::from_utf8_lossy(&o.stderr));
+        o
+    }
+    fn package(&self, name: &str, version: &str, deps: &str) -> PathBuf {
+        let p = self.0.join("registry").join(format!("{}-{}", env::consts::OS, env::consts::ARCH)).join(name).join(version);
+        fs::create_dir_all(p.join("bin")).unwrap();
+        fs::write(p.join("deps.txt"), deps).unwrap();
+        p
+    }
+}
+impl Drop for Fixture { fn drop(&mut self) { let _ = fs::remove_dir_all(&self.0); } }
+fn tool_name() -> &'static str { if cfg!(windows) { "demo.exe" } else { "demo" } }
+fn copy_binary(p: &Path) { fs::copy(env!("CARGO_BIN_EXE_envforge"), p.join("bin").join(tool_name())).unwrap(); }
+
+#[test]
+fn native_lifecycle() {
+    let f = Fixture::new();
+    f.ok(&["init"]);
+    assert!(!f.run(&["init"]).status.success());
+    let p = f.package("demo", "1.0.0", "base=1.0.0\n");
+    f.package("base", "1.0.0", "");
+    copy_binary(&p);
+    f.ok(&["add", "demo=1.0.0"]);
+    assert!(!f.0.join("envforge.lock").exists());
+    let plan = f.ok(&["plan"]);
+    assert!(String::from_utf8_lossy(&plan.stdout).contains("package base 1.0.0"));
+    assert!(!f.0.join(".envforge").exists());
+    f.ok(&["lock"]);
+    let lock = fs::read(f.0.join("envforge.lock")).unwrap();
+    f.ok(&["install"]);
+    f.ok(&["doctor"]);
+    let out = f.ok(&["exec", "demo", "--version"]);
+    assert!(String::from_utf8_lossy(&out.stdout).contains("envforge 0.1.0"));
+    assert!(!f.run(&["exec", "demo", "not-a-command"]).status.success());
+    assert!(!f.run(&["exec", "../demo"]).status.success());
+    f.ok(&["install"]);
+    assert_eq!(fs::read(f.0.join("envforge.lock")).unwrap(), lock);
+    f.ok(&["remove", "demo"]);
+    assert!(!f.run(&["install"]).status.success());
+    assert!(!f.run(&["exec", "demo", "--version"]).status.success());
+    assert_eq!(fs::read(f.0.join("envforge.lock")).unwrap(), lock);
+    f.ok(&["lock"]);
+    f.ok(&["install"]);
+    f.ok(&["doctor"]);
+}
+
+#[test]
+fn rejects_conflicts_and_collisions_before_mutation() {
+    let f = Fixture::new();
+    f.ok(&["init"]);
+    f.package("base", "1.0.0", "");
+    f.package("base", "2.0.0", "");
+    f.package("a", "1.0.0", "base=1.0.0");
+    f.package("b", "1.0.0", "base=2.0.0");
+    let original = fs::read(f.0.join("envforge.toml")).unwrap();
+    assert!(!f.run(&["add", "a=1.0.0", "b=1.0.0"]).status.success());
+    assert_eq!(fs::read(f.0.join("envforge.toml")).unwrap(), original);
+    let a = f.package("a", "1.0.0", "");
+    let b = f.package("b", "1.0.0", "");
+    copy_binary(&a);
+    copy_binary(&b);
+    assert!(!f.run(&["add", "a=1.0.0", "b=1.0.0"]).status.success());
+    assert_eq!(fs::read(f.0.join("envforge.toml")).unwrap(), original);
+}
+
+#[test]
+fn refuses_registry_and_installed_drift() {
+    let f = Fixture::new();
+    f.ok(&["init"]);
+    let p = f.package("demo", "1.0.0", "");
+    copy_binary(&p);
+    f.ok(&["add", "demo=1.0.0"]);
+    f.ok(&["lock"]);
+    f.ok(&["install"]);
+    let generation = fs::read_dir(f.0.join(".envforge")).unwrap().next().unwrap().unwrap().path();
+    fs::write(generation.join("bin").join(tool_name()), b"changed").unwrap();
+    assert!(!f.run(&["doctor"]).status.success());
+    assert!(!f.run(&["exec", "demo", "--version"]).status.success());
+    fs::write(p.join("bin").join(tool_name()), b"changed source").unwrap();
+    assert!(!f.run(&["install"]).status.success());
+}

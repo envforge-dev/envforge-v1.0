@@ -1,46 +1,33 @@
-# EnvForge
+# EnvForge V1 — independent native backend
 
-Private developer environment orchestrator. This repository is reserved exclusively for V1 (0.1.x). Future major versions require separate private repositories; no V2 features will be developed here. Not a production release until the release gates pass.
+Private V1 repository. EnvForge no longer delegates to Pixi or requires it to be installed. This is an early independent package manager, not yet a general-purpose replacement for mature package ecosystems.
 
-## Current capabilities
+## Supported workflow
 
-- Read-only detection of project manifests in the current directory.
-- Read-only readiness plan, without installing packages or reading secret values.
-- Doctor checks Pixi availability and local manifest/lock presence, not lock freshness.
-- Initialize a fresh Pixi workspace.
-- Explicitly add/remove Conda dependencies and update the lock without installing via `lock`.
-- Install and run with a current lock file, delegating validation and dependency resolution to Pixi.
-- Explicit manifest path for execution: no implicit parent workspace selection.
-- Execute a program without resolving a named Pixi task using exec.
+Build with stable Rust:
 
-## Try it
+    cargo test --locked
+    cargo install --path . --locked
 
-Install stable Rust and Pixi (https://pixi.sh/), then clone this repository.
+In a new workspace:
 
-```sh
-cargo test
-cargo install --path .
-envforge --help
-```
+    envforge init
+    envforge add demo=1.0.0
+    envforge plan
+    envforge lock
+    envforge install
+    envforge doctor
+    envforge exec demo --version
 
-In a new empty project directory:
+Before adding demo, populate the workspace's trusted local registry:
 
-```sh
-envforge init
-envforge add python=3.12
-envforge detect
-envforge plan
-envforge doctor
-envforge install
-envforge exec python --version
-```
+    registry/<os>-<arch>/demo/1.0.0/deps.txt
+    registry/<os>-<arch>/demo/1.0.0/bin/demo
 
-Use envforge run for trusted Pixi tasks. V1 execution requires pixi.toml and pixi.lock in the current directory. Other manifests are detected but not automatically installed. Lock freshness is checked by Pixi --locked. Only explicit `envforge add`, `envforge remove` and `envforge lock` commands change dependency resolution; use upstream Pixi directly for advanced options. This is not a sandbox: project tasks and packages can run code with your privileges. Only use trusted projects, packages, Pixi installations and PATH settings.
+Use the Rust target OS and architecture names (for example linux-x86_64, macos-aarch64, windows-x86_64); use demo.exe for a Windows executable. deps.txt is required; leave it empty or put one name=1.2.3 requirement per line. Copy a trusted, platform-compatible executable into bin. This is a local package format, not a Conda or PyPI package importer.
 
-## Verification
+envforge.toml supports a single dependencies table with quoted exact three-part numeric versions. envforge.lock records platform, direct/transitive versions and payload fingerprints deterministically. add/remove edit the manifest; lock is an explicit separate step. Installation and execution reject stale locks. An environment generation is staged before publishing. The registry must remain available for locked validation and execution. Old generations are not automatically deleted.
 
-Cargo tests include synthetic workspace regression cases. Set ENVFORGE_TEST_PIXI=1 to exercise a real Pixi installation and Python environment (requires network and disk space). CI configures the external tests for macOS, Windows and Linux. Test results must be checked before release.
+## Trust and limitations
 
-## Direction
-
-See [ROADMAP.md](ROADMAP.md). AI diagnostics, recovery, containers and dashboard are outside V1 scope and belong in later repositories. Pixi is an external backend, not an independent EnvForge dependency solver. Original private project code; no open-source license selected.
+Only trusted local registries and projects. No sandbox, remote downloads, archive extraction, version ranges, general-purpose language runtimes, authentication, signed metadata or cryptographic integrity verification yet. Payload fingerprints use FNV-1a plus file length for accidental drift detection, not security. Payloads are flat native executables only; no shared-library or activation-script installation. No concurrent workspace mutations are supported. Child programs inherit the process environment and can access the host. The original external-backend tests are superseded by native-backend tests. See ROADMAP.md for current verification gates.

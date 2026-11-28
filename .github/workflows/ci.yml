@@ -5,21 +5,15 @@ on:
 permissions:
   contents: read
 jobs:
-  test:
+  native:
     strategy:
       fail-fast: false
       matrix:
         os: [ubuntu-latest, macos-latest, windows-latest]
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 20
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
       - run: rustup toolchain install stable --profile minimal
-      - uses: prefix-dev/setup-pixi@v0.11.3
-        with:
-          pixi-version: v0.82.0
-          run-install: false
       - run: cargo +stable test --locked
-        env:
-          ENVFORGE_TEST_PIXI: "1"
       - run: cargo +stable build --release --locked

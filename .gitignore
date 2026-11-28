@@ -1,5 +1,5 @@
 /target/
-.pixi/
+.envforge/
 .env
 .env.*
 !.env.example
