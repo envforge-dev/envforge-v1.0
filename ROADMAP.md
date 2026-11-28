@@ -1,36 +1,30 @@
-# EnvForge roadmap
+# EnvForge V1 — release checklist
 
-Goal: a secure, lightweight developer environment orchestrator. Superiority over existing tools must be demonstrated by measurements, not claims.
+This private repository is exclusively for V1 (0.1.x). Each subsequent major iteration must have its own separate private GitHub repository. Do not implement V2+ here.
 
-## V1 — Foundation (0.1.x pre-release)
-- [x] Rust CLI source and argument validation
-- [x] Read-only project detection
-- [x] Pixi backend discovery and locked execution
-- [ ] Compile and test on Linux, Windows and macOS
-- [x] Explicit current-directory workspace and lock-presence guards
-- [x] Read-only readiness plan and doctor checks
-- [x] Separate task and executable execution modes
-- [x] Unit and real Pixi regression test source
-- [x] Three-platform CI configuration with real Pixi
-- [ ] Confirm successful real Pixi integration tests and lock behavior, exit codes and argument forwarding
+## Scope
+V1 provides a native Rust CLI orchestrating the external Pixi backend, not an independent solver or container runtime.
 
-## 0.2 Reliable environments
-- [ ] Versioned project manifest and explicit backend selection
-- [ ] Plan before installation, no unapproved dependency changes
-- [ ] Environment fingerprint, drift detection, actionable diagnostics
-- [ ] Cross-platform lock validation and reproducibility checks
+## Implemented
+- [x] Project manifest detection
+- [x] Read-only readiness plan and doctor
+- [x] Explicit workspace initialization
+- [x] Explicit Conda dependency add/remove and lock refresh
+- [x] Locked environment installation and execution
+- [x] Explicit workspace paths and argument validation
+- [x] Unit regression tests and opt-in real Pixi lifecycle test
+- [x] Locked Rust build configuration and three-platform CI
+- [x] Documentation of prerequisites, trust boundaries and workflow
 
-## 0.3 Recovery and security
-- [ ] Metadata-only snapshots with atomic restore and integrity validation
-- [ ] Advisory scanning with source and freshness reporting
-- [ ] Explicit approval for repairs, installs and external commands
-- [ ] No credential collection; redact secrets in diagnostic output
+## Release gates — not yet verified
+- [ ] Rust compilation and unit tests on Linux, Windows and macOS
+- [ ] Real Pixi integration tests on all supported CI platforms
+- [ ] Verify lock remains unchanged during locked install/run and stale lock is rejected
+- [ ] Verify executable arguments and exit status propagate correctly
+- [ ] Review CI output and correct any failures before declaring V1 complete
 
-## 0.4 Developer experience
-- [ ] Optional local Ollama diagnostics (no automatic execution of model output)
-- [ ] Optional container backend and documented isolation boundaries
-- [ ] Lightweight desktop dashboard after CLI stabilization
-- [ ] Benchmarks for cold start, disk use and repeat installation against Pixi
+## Explicitly out of scope
+AI diagnostics, repair, snapshots, containers, dashboard, team or cloud management. Those require separate repositories and approval for the next iteration. No performance superiority claim without measured benchmarks.
 
-## Release gates
-All supported OS checks pass; documented threat model; reproducible builds; no claims of sandboxing without actual OS isolation. Track upstream licenses for redistributed components. No deployment actions without explicit target selection.
+## Security boundaries
+Only operate on trusted project files, package sources and backend binaries. Native execution is not sandboxing. Dependency changes are explicit commands; read-only plan does not invoke Pixi. Doctor checks presence, not lock freshness. Actual validation belongs to Pixi locked execution.
