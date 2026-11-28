@@ -1,3 +1,4 @@
+mod catalog;
 mod bundle;
 mod solver;
 use sha2::{Digest, Sha256};
@@ -276,7 +277,7 @@ fn text_arg(arg: &OsString) -> Result<&str> { Ok(arg.to_str().ok_or("expected UT
 fn execute(root: &Path, action: &str, args: &[OsString]) -> Result<u8> {
     match action {
         "help" | "--help" | "-h" if args.is_empty() => {
-            println!("EnvForge {VERSION}\nCommands: init, detect, plan, doctor, add name=version, remove name, lock, install, repair, pack <name=version> <output>, import <name=version> <bundle> <sha256>, fetch <name=version> <https-url> <sha256>, run <program> [args...], exec <program> [args...]");
+            println!("EnvForge {VERSION}\nCommands: init, detect, plan, doctor, add name=version, remove name, lock, install, repair, pack <name=version> <output>, import <name=version> <bundle> <sha256>, fetch <name=version> <https-url> <sha256>, fetch-signed <catalog> <signature> <public-key> <name=version>, run <program> [args...], exec <program> [args...]");
         }
         "--version" if args.is_empty() => println!("envforge {VERSION}"),
         "detect" if args.is_empty() => detect(root),
@@ -326,6 +327,10 @@ fn execute(root: &Path, action: &str, args: &[OsString]) -> Result<u8> {
         }
         "fetch" if args.len() == 3 => {
             bundle::fetch(root, text_arg(&args[0])?, text_arg(&args[1])?, text_arg(&args[2])?)?;
+        }
+        "fetch-signed" if args.len() == 4 => {
+            catalog::fetch_signed(root, Path::new(&args[0]), Path::new(&args[1]),
+                Path::new(&args[2]), text_arg(&args[3])?)?;
         }
         "repair" if args.is_empty() => {
             let plan = locked_plan(root)?;

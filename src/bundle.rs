@@ -14,8 +14,15 @@ fn exact(spec: &str) -> Result<(String, String)> {
     Ok((n,v))
 }
 fn digest(bytes: &[u8]) -> String { format!("{:x}", Sha256::digest(bytes)) }
+pub(crate) fn valid_digest(expected: &str) -> bool {
+    expected.len() == 64 && expected.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+}
+pub(crate) fn valid_url(url: &str) -> bool {
+    url.starts_with("https://") && url.len() <= 4096
+        && !url.bytes().any(|b| b.is_ascii_control() || b.is_ascii_whitespace() || b == b'@')
+}
 fn check_digest(expected: &str) -> Result<()> {
-    if expected.len() != 64 || !expected.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)) {
+    if !valid_digest(expected) {
         return Err("expected lowercase SHA-256 hex digest".into());
     }
     Ok(())
@@ -136,7 +143,7 @@ pub fn import(root: &Path, spec: &str, path: &Path, expected: &str) -> Result<()
 pub fn fetch(root: &Path, spec: &str, url: &str, expected: &str) -> Result<()> {
     exact(spec)?;
     check_digest(expected)?;
-    if !url.starts_with("https://") || url.len() > 4096 || url.bytes().any(|b| b.is_ascii_control() || b.is_ascii_whitespace() || b == b'@') {
+    if !valid_url(url) {
         return Err("expected explicit HTTPS URL without credentials".into());
     }
     let store = root.join(".envforge");
