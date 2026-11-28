@@ -1,3 +1,5 @@
+mod solver;
+use sha2::{Digest, Sha256};
 use std::{
     collections::{BTreeMap, BTreeSet},
     env,
@@ -44,9 +46,9 @@ fn file_ok(s: &str) -> bool {
 }
 
 fn requirement(s: &str) -> Result<(String, String)> {
-    let (name, version) = s.split_once('=').ok_or("expected name=1.2.3")?;
-    if !name_ok(name) || !version_ok(version) {
-        return Err("invalid package name or exact three-part version".into());
+    let (name, version) = s.split_once('=').ok_or("expected name=version or name=range")?;
+    if !name_ok(name) || !solver::constraint_ok(version) {
+        return Err("invalid package name or version constraint".into());
     }
     Ok((name.into(), version.into()))
 }
@@ -130,46 +132,35 @@ fn atomic_write(path: &Path, data: &[u8]) -> Result<()> {
     Ok(())
 }
 
-// Non-cryptographic checksum for accidental drift only, never authenticity.
+// SHA-256 authenticates bytes only against a trusted expected digest.
 fn checksum(path: &Path) -> Result<String> {
     if !fs::symlink_metadata(path)?.file_type().is_file() { return Err("non-regular payload".into()); }
     let mut file = fs::File::open(path)?;
     let mut buffer = [0u8; 65536];
-    let mut hash = 0xcbf29ce484222325u64;
+    let mut hash = Sha256::new();
     let mut size = 0u64;
     loop {
         let n = file.read(&mut buffer)?;
         if n == 0 { break; }
         size += n as u64;
-        for b in &buffer[..n] { hash = (hash ^ u64::from(*b)).wrapping_mul(0x100000001b3); }
+        hash.update(&buffer[..n]);
     }
-    Ok(format!("{size}:{hash:016x}"))
+    Ok(format!("{size}:{:x}", hash.finalize()))
 }
 
 #[derive(Debug)]
 struct Payload { source: PathBuf, fingerprint: String }
-struct Plan { packages: Requirements, files: BTreeMap<String, Payload>, roots: Requirements }
+struct Plan { packages: Requirements, files: BTreeMap<String, Payload>, roots: Requirements, metadata: Requirements }
 
 impl Plan {
-    fn resolve(root: &Path, roots: Requirements) -> Result<Self> {
-        let mut plan = Self { packages: BTreeMap::new(), files: BTreeMap::new(), roots };
-        let mut pending: Vec<_> = plan.roots.clone().into_iter().collect();
-        let registry = root.join("registry");
-        let target = registry.join(platform());
-        while let Some((name, version)) = pending.pop() {
-            if let Some(previous) = plan.packages.get(&name) {
-                if previous != &version { return Err(format!("version conflict for {name}: {previous} vs {version}").into()); }
-                continue;
-            }
-            directory(&registry)?;
-            directory(&target)?;
-            let family = target.join(&name);
-            directory(&family)?;
-            let package = family.join(&version);
-            directory(&package)?;
-            let deps = String::from_utf8(read_regular(&package.join("deps.txt"))?)?;
-            pending.extend(parse_requirements(&deps)?);
-            plan.packages.insert(name, version);
+    fn resolve(root: &Path, roots: Requirements, pins: Option<&Requirements>) -> Result<Self> {
+        let mut plan = Self { packages: BTreeMap::new(), files: BTreeMap::new(), roots, metadata: BTreeMap::new() };
+        let target = root.join("registry").join(platform());
+        plan.packages = solver::solve(root, &plan.roots, pins)?;
+        for (name, version) in &plan.packages {
+            let package = target.join(name).join(version);
+            let deps = checksum(&package.join("deps.txt"))?;
+            plan.metadata.insert(name.clone(), deps);
             let bin = package.join("bin");
             directory(&bin)?;
             for entry in fs::read_dir(bin)? {
@@ -187,27 +178,36 @@ impl Plan {
     }
 
     fn lock_text(&self) -> String {
-        let mut s = format!("envforge-lock-v1 {}\n", platform());
+        let mut s = format!("envforge-lock-v2 {}\n", platform());
         for (n, v) in &self.roots { s.push_str(&format!("root {n} {v}\n")); }
         for (n, v) in &self.packages { s.push_str(&format!("package {n} {v}\n")); }
+        for (n, hash) in &self.metadata { s.push_str(&format!("metadata {n} {hash}\n")); }
         for (n, p) in &self.files { s.push_str(&format!("file {n} {}\n", p.fingerprint)); }
         s
     }
 }
 
 fn locked_plan(root: &Path) -> Result<Plan> {
-    let plan = Plan::resolve(root, read_manifest(root)?)?;
-    if read_regular(&root.join(LOCK))? != plan.lock_text().as_bytes() {
+    let bytes = read_regular(&root.join(LOCK))?;
+    let text = std::str::from_utf8(&bytes)?;
+    let mut pins = Requirements::new();
+    for line in text.lines().filter(|l| l.starts_with("package ")) {
+        let fields: Vec<_> = line.split_ascii_whitespace().collect();
+        if fields.len() != 3 || !name_ok(fields[1]) || !version_ok(fields[2])
+            || pins.insert(fields[1].into(), fields[2].into()).is_some() {
+            return Err("invalid locked package".into());
+        }
+    }
+    let plan = Plan::resolve(root, read_manifest(root)?, Some(&pins))?;
+    if bytes != plan.lock_text().as_bytes() {
         return Err("stale lock or changed registry; review and run envforge lock explicitly".into());
     }
     Ok(plan)
 }
 
 fn environment(root: &Path, plan: &Plan) -> PathBuf {
-    // Generation identifier uses a non-security hash of canonical lock bytes.
-    let hash = plan.lock_text().bytes().fold(0xcbf29ce484222325u64,
-        |h, b| (h ^ u64::from(b)).wrapping_mul(0x100000001b3));
-    root.join(".envforge").join(format!("env-{hash:016x}"))
+    let hash = Sha256::digest(plan.lock_text().as_bytes());
+    root.join(".envforge").join(format!("env-{hash:x}"))
 }
 
 fn verify_environment(path: &Path, plan: &Plan) -> Result<()> {
@@ -275,7 +275,7 @@ fn text_arg(arg: &OsString) -> Result<&str> { Ok(arg.to_str().ok_or("expected UT
 fn execute(root: &Path, action: &str, args: &[OsString]) -> Result<u8> {
     match action {
         "help" | "--help" | "-h" if args.is_empty() => {
-            println!("EnvForge {VERSION}\nCommands: init, detect, plan, doctor, add name=1.2.3, remove name, lock, install, run <program> [args...], exec <program> [args...]");
+            println!("EnvForge {VERSION}\nCommands: init, detect, plan, doctor, add name=version, remove name, lock, install, run <program> [args...], exec <program> [args...]");
         }
         "--version" if args.is_empty() => println!("envforge {VERSION}"),
         "detect" if args.is_empty() => detect(root),
@@ -290,7 +290,7 @@ fn execute(root: &Path, action: &str, args: &[OsString]) -> Result<u8> {
                 let (name, version) = requirement(text_arg(arg)?)?;
                 reqs.insert(name, version);
             }
-            Plan::resolve(root, reqs.clone())?;
+            Plan::resolve(root, reqs.clone(), None)?;
             atomic_write(&root.join(MANIFEST), manifest_text(&reqs).as_bytes())?;
             println!("Manifest updated. Run envforge lock, then envforge install.");
         }
@@ -304,11 +304,11 @@ fn execute(root: &Path, action: &str, args: &[OsString]) -> Result<u8> {
             println!("Manifest updated. Run envforge lock, then envforge install.");
         }
         "plan" if args.is_empty() => {
-            let plan = Plan::resolve(root, read_manifest(root)?)?;
+            let plan = Plan::resolve(root, read_manifest(root)?, None)?;
             print!("{}", plan.lock_text());
         }
         "lock" if args.is_empty() => {
-            let plan = Plan::resolve(root, read_manifest(root)?)?;
+            let plan = Plan::resolve(root, read_manifest(root)?, None)?;
             atomic_write(&root.join(LOCK), plan.lock_text().as_bytes())?;
         }
         "doctor" if args.is_empty() => {
@@ -361,7 +361,7 @@ mod tests {
     #[test]
     fn validates_names_versions_and_paths() {
         assert!(requirement("python=3.12.0").is_ok());
-        for input in ["../python=3.12.0", "python=3.12", "python=*", "con=1.0.0", "x=01.0.0"] {
+        for input in ["../python=3.12.0", "python=3.12", "con=1.0.0", "x=01.0.0"] {
             assert!(requirement(input).is_err(), "{input}");
         }
         for name in ["../tool", "con.exe", "tool.", "tool:bad", "TOOL"] { assert!(!file_ok(name)); }

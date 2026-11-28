@@ -93,3 +93,24 @@ fn refuses_registry_and_installed_drift() {
     fs::write(p.join("bin").join(tool_name()), b"changed source").unwrap();
     assert!(!f.run(&["install"]).status.success());
 }
+
+#[test]
+fn ranges_backtrack_and_locked_selection_stays_stable() {
+    let f = Fixture::new();
+    f.ok(&["init"]);
+    f.package("base", "1.0.0", "");
+    f.package("base", "2.0.0", "");
+    f.package("a", "1.0.0", "base=1.0.0");
+    f.package("a", "2.0.0", "base=2.0.0");
+    f.package("b", "1.0.0", "base=1.0.0");
+    f.ok(&["add", "a=*", "b=1.0.0"]);
+    f.ok(&["lock"]);
+    let lock = fs::read_to_string(f.0.join("envforge.lock")).unwrap();
+    assert!(lock.contains("package a 1.0.0"));
+    f.package("a", "3.0.0", "base=1.0.0");
+    f.ok(&["install"]);
+    f.ok(&["doctor"]);
+    assert_eq!(fs::read_to_string(f.0.join("envforge.lock")).unwrap(), lock);
+    f.ok(&["lock"]);
+    assert!(fs::read_to_string(f.0.join("envforge.lock")).unwrap().contains("package a 3.0.0"));
+}
