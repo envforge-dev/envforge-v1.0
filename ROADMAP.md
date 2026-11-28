@@ -19,7 +19,9 @@ Do not claim general ecosystem parity or security isolation.
 - [x] Implement deterministic full-environment capsules, digest-pinned offline restore into a new workspace, and native/Node.js regression source
 - [x] Capsule CI passed at c01621a: https://github.com/staybrokerhelp-web/envforge/actions/runs/46177746176
 - [x] Implement bounded nested runtime trees, portable path checks, locked start, source install scripts and Linux CPython integration test
-- [ ] Verify new cross-platform tests and real CPython standard-library/extension execution in CI.
+- [x] Nested runtime and CPython CI passed at 84feee6: https://github.com/staybrokerhelp-web/envforge/actions/runs/46178576621
+- [x] Replace Python test orchestration and setup with Rust integration tests; compile and package an actual Rust executable with nested resources; retain signed TLS, offline cache and Node.js coverage.
+- [ ] Verify new Rust-only test suite on all three OSes.
 - [ ] Inspect failures if any; do not mark V1 complete without successful final CI.
 
 ## Scope and limits
@@ -32,3 +34,5 @@ processes are not sandboxed. A real Node.js executable is used in Linux CI to
 validate the practical runtime workflow; other runtime support must be assessed
 individually. No performance superiority claims or prebuilt signed installers. Source installation scripts are included.
 Future major iterations require separate private repositories.
+
+The engine and active test orchestration are Rust-first. Python is an optional managed runtime, not a build dependency. The previously verified real CPython regression is no longer a required CI test; current Rust CI covers nested runtime files and actual Rust/Node execution. curl and OpenSSL remain transport/signature utilities, not external package manager backends.

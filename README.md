@@ -75,14 +75,7 @@ There is no automatic key discovery, revocation, expiry, downgrade prevention
 or enforcement on manually imported local packages. Do not reuse untrusted keys.
 Private publisher keys must never be committed.
 
-The Linux CI integration packages the runner's installed Node.js executable,
-serves it through a real localhost TLS server with a temporary trusted certificate,
-verifies a publisher signature, tests offline cache restoration, executes actual
-JavaScript and compares locks across workspaces. This demonstrates a real flat
-runtime executable, not support for arbitrary Python/Conda distributions, npm
-packages or runtimes requiring nested directories. Such ecosystem coverage is
-outside this initial native format. The catalog, runtime and TLS tests require
-Python 3, Node.js, curl and OpenSSL in the Linux CI runner.
+The Linux CI uses Rust integration tests to package Node.js, verify a detached publisher signature and transfer a bundle through a local TLS server using OpenSSL. It tests offline cache restoration, real JavaScript execution and reproducible locks. Linux TLS integration requires Node.js, curl and OpenSSL; Python is not required. Run locally with ENVFORGE_TEST_TLS=1 cargo test --locked on Linux.
 
 
 ## Environment Capsules — portable verified workspaces
@@ -130,10 +123,7 @@ For a CPython package named python, provide a compatible interpreter in
 bin/python (or bin/python.exe) and its relocatable standard library and native
 libraries. Direct Python launches set PYTHONHOME to the installed generation,
 clear PYTHONPATH, disable user-site packages and bytecode writes. Compatible
-host ABI and dynamic libraries are still required. Linux CI exercises a real
-CPython interpreter, standard-library imports, SQLite and capsule transfer.
-Windows/macOS exercise generic nested packages; real Python on these hosts
-is not yet verified. This does not implement PyPI wheels, pip/venv, npm
+host ABI and dynamic libraries are still required. Previous Linux CI verified CPython execution, standard-library imports, SQLite and capsule transfer at 84feee6. Python remains an optional supported package runtime, but the active Rust-only CI does not retest real CPython. Windows/macOS real Python support is not verified. This does not implement PyPI wheels, pip/venv, npm
 resolution, automatic runtime acquisition or universal portability.
 
 ## Install from this private repository
@@ -143,3 +133,16 @@ a trusted clone, or sh scripts/install.sh (Unix) and
 powershell -File scripts/install.ps1 (Windows). Scripts install to a
 user-owned directory (optional destination argument); no administrator access
 is needed. Prebuilt signed binaries are not yet published.
+
+
+## Rust-first development
+
+All EnvForge engine source and test orchestration is Rust. No Python scripts or
+Python installation steps are needed to build, install or test the engine.
+A cross-platform integration test compiles a standalone Rust executable with
+rustc, packages its nested resources, verifies exact child exit status and
+restores it offline from a capsule. Linux additionally checks a signed package
+catalog, real HTTPS transfer, cache recovery and Node.js execution from Rust
+tests. curl and OpenSSL remain external HTTPS/signature utilities; the native
+engine does not delegate to another package manager. Moving transport and
+signature verification into Rust libraries is a separate future improvement.
