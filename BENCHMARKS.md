@@ -1,7 +1,7 @@
 # EnvForge V1 compared with Pixi
 
 Local measurement on November 28, 2026. EnvForge 0.1.0 is the optimized, locked
-release from this V1 working tree, based on `3b514a3`. Pixi 0.85.0 and Hyperfine
+release from this V1 working tree, based on `024600a`. Pixi 0.85.0 and Hyperfine
 2.0.0 are official Linux x86-64 releases. Their downloaded assets matched the
 SHA-256 digests published in GitHub release metadata. Pixi was installed in a
 temporary directory and ran solely as an external competitor.
