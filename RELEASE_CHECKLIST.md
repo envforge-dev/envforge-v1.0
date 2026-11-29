@@ -1,54 +1,58 @@
-# EnvForge v0.1.0 public release checklist
+# EnvForge v0.1.0 release-readiness checklist
 
-This checklist is a preparation record, not authorization to make the
-repository public, push changes, run GitHub Actions, create a tag, or publish
-a release.
+This checklist records preparation and verification. It is not authorization
+to make the repository public, create a tag, or publish a release.
 
-## Before public visibility
+## Repository privacy and approval
 
-- [x] Repository owner confirms authority to license all included work under
-  Apache License 2.0 and supplies the copyright holder for the notice.
-- [x] Complete the full-history audit for credentials, secrets, personal
-  information, and sensitive files; see [SECURITY-REVIEW.md](SECURITY-REVIEW.md).
-- [x] Rewrite the affected Git identity metadata and verify all rewritten
-  trees, refs, and reachable history. The original history remains in a
-  permission-restricted local backup.
-- [x] Verify identity fields use valid, plain GitHub noreply mailboxes and
-  retain commit ID mappings only in the permission-restricted local backup.
-- [x] Update active repository links and the local origin URL to
-  `envforge-dev/envforge`.
-- [x] Scan documentation and benchmark history for personal paths and
-  contact identifiers; none were found.
-- [x] Review the full Git history and current tree for additional private
-  files or unpublished materials before public exposure.
+- [x] Current release documentation was scanned for personal email
+  addresses and full obsolete commit IDs; none were found.
+- [ ] Complete GitHub-side privacy cleanup, including review of hosted
+  history, retained copies, and any affected old clones.
 - [ ] Approve the final repository diff and explicitly authorize any
-  visibility change.
+  visibility change. The repository remains private.
 
 ## Release candidate validation
 
-- [ ] Run CI on the final candidate; confirm Linux, Windows, and macOS test,
-  build, and installer jobs all pass.
-- [ ] Run the manual release-binary workflow only after explicit approval.
-- [ ] Verify each binary version and architecture, archive contents, and
-  SHA-256 checksum on the downloaded artifacts.
-- [x] Validate the manual-only workflow with actionlint and smoke-test Linux
-  archive contents, binary version, and SHA-256 locally.
-- [x] On Linux, test the source installer with a fresh Cargo cache and complete
-  the quick start in a clean workspace.
-- [ ] Repeat clean installation and quick-start tests on Windows and macOS.
-- [x] Confirm benchmark prose matches the committed raw results and retains
-  the workload, host, and comparative limitations.
-- [x] Review changelog, security reporting route, issue forms, install
-  instructions, and release notes.
+- [x] Native CI passed on Linux, Windows, and macOS in
+  [run 46232873426](https://github.com/envforge-dev/envforge/actions/runs/46232873426).
+  Tests, builds, and source-installer smoke tests passed. The source code is
+  unchanged since that run; later changes were limited to release workflow and
+  documentation.
+- [x] Intel macOS native Rust tests, release build, architecture and minimum
+  supported OS checks, release-binary quick start, and archive upload passed
+  in [run 46238049922](https://github.com/envforge-dev/envforge/actions/runs/46238049922).
+- [x] The Linux x86_64, Windows x86_64, and macOS Apple Silicon artifacts were
+  built and uploaded successfully in
+  [run 46235527852](https://github.com/envforge-dev/envforge/actions/runs/46235527852).
+- [x] All four downloaded archives independently passed SHA-256 verification.
+  Their executable architectures, archive contents, Apache 2.0 licenses, and
+  target-specific third-party notices were checked. Checksums and artifact
+  links are recorded in [RELEASE_NOTES.md](RELEASE_NOTES.md).
+- [x] The downloaded Linux archive executable passed version, quick-start,
+  `doctor`, `exec`, and `start` checks. The Intel macOS release executable
+  passed its native quick-start and version checks in workflow run 46238049922.
+- [x] Windows source-installer smoke testing passed in native CI. macOS
+  source-installer smoke testing passed on `macos-latest`.
+- [ ] Windows and Apple Silicon release-archive quick starts were not run.
+  This Codespace cannot natively execute those binaries; avoid rebuilding
+  successful release artifacts solely for these checks.
+- [x] Apache 2.0 project license and target-filtered third-party notices are
+  present in all four archives.
+- [x] Release notes, platform installation guidance, security-review status,
+  and benchmark limitations have been reviewed.
 
 ## Publishing (requires separate approval)
 
-- [ ] Confirm the release owner, version tag (`v0.1.0`), and release notes.
-- [x] Add the owner-confirmed canonical Apache-2.0 license and copyright notice.
-- [x] Review dependency license metadata and package license/notice files;
-  include those texts with the project license in the release archives.
-- [ ] Obtain explicit approval before changing repository visibility,
-  pushing, creating a tag, running workflows, or publishing assets.
-- [ ] After approval, publish the verified binaries and checksum files and
-  confirm the public download links.
-- [ ] Announce the release only after verifying the published assets.
+- [ ] Complete GitHub privacy cleanup and obtain explicit approval before
+  changing repository visibility.
+- [ ] Confirm the release owner, version tag (`v0.1.0`), and final release
+  publication approval.
+- [ ] Publish the verified archives and checksum files only after approval,
+  then verify the public release asset links.
+- [ ] Announce the release only after verifying published assets.
+
+All four workflow artifacts are currently retained through December 29, 2026.
+The workflow artifacts are not published GitHub Release assets. This
+preparation did not publish a release, change repository visibility, or
+rebuild any successful binary.
