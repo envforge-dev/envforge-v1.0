@@ -1,5 +1,7 @@
 /target/
 .envforge/
+.envforge-workspace.lock
+.envforge-restore.lock
 .env
 .env.*
 !.env.example

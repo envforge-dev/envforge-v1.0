@@ -1,91 +1,191 @@
 //! Detached signatures authenticate a platform-specific package catalog against
-//! a public key that the caller explicitly trusts. OpenSSL handles cryptography.
-use super::{bundle, name_ok, platform, requirement, version_ok, Result};
-use std::{collections::{BTreeMap, BTreeSet}, fs, io::{Read, Write}, path::Path, process::{Command, Stdio}};
+//! a public key that the caller explicitly trusts.
+use super::{bundle, freshness, local, name_ok, platform, requirement, version_ok, Result};
+use rsa::{
+    pkcs1::DecodeRsaPublicKey,
+    pkcs1v15::{Signature, VerifyingKey},
+    pkcs8::{DecodePublicKey, EncodePublicKey},
+    signature::Verifier,
+    traits::PublicKeyParts,
+    RsaPublicKey,
+};
+use sha2::{Digest, Sha256};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    path::Path,
+};
 
 const MAX_CATALOG: u64 = 1024 * 1024;
 
-struct Entry { url: String, digest: String }
-
-fn limited(path: &Path, max: u64) -> Result<Vec<u8>> {
-    let info = fs::symlink_metadata(path)?;
-    if !info.file_type().is_file() || info.len() > max {
-        return Err("invalid or oversized catalog input".into());
-    }
-    let mut bytes = Vec::new();
-    fs::File::open(path)?.take(max + 1).read_to_end(&mut bytes)?;
-    if bytes.len() as u64 > max { return Err("oversized catalog input".into()); }
-    Ok(bytes)
+struct Catalog<'a> {
+    metadata: Option<freshness::Metadata<'a>>,
+    entries: BTreeMap<(&'a str, &'a str), (&'a str, &'a str)>,
 }
 
-fn parse(data: &[u8]) -> Result<BTreeMap<(String, String), Entry>> {
+fn parse(data: &[u8]) -> Result<Catalog<'_>> {
     let mut lines = std::str::from_utf8(data)?.lines();
-    let header = format!("envforge-catalog-v1 {}", platform());
-    if lines.next() != Some(header.as_str()) {
-        return Err("catalog version or platform mismatch".into());
-    }
+    let target = platform();
+    let header = lines.next().and_then(|line| line.split_once(' '));
+    let metadata = match header {
+        Some(("envforge-catalog-v1", p)) if p == target => None,
+        Some(("envforge-catalog-v2", p)) if p == target => {
+            let mut field = |prefix| {
+                lines
+                    .next()
+                    .and_then(|line| line.strip_prefix(prefix))
+                    .ok_or("invalid signed freshness metadata")
+            };
+            let repository = field("repository ")?;
+            let sequence = freshness::number(field("sequence ")?)?;
+            let expires = freshness::number(field("expires ")?)?;
+            if !freshness::repository_ok(repository) || lines.next() != Some("") {
+                return Err("invalid signed freshness metadata".into());
+            }
+            Some(freshness::Metadata {
+                repository,
+                sequence,
+                expires,
+            })
+        }
+        _ => return Err("catalog version or platform mismatch".into()),
+    };
     let mut entries = BTreeMap::new();
     for line in lines {
-        let fields: Vec<_> = line.split_ascii_whitespace().collect();
-        if fields.len() != 4 || !name_ok(fields[0]) || !version_ok(fields[1])
-            || !bundle::valid_digest(fields[2]) || !bundle::valid_url(fields[3]) {
+        let mut fields = line.split_ascii_whitespace();
+        let (Some(name), Some(version), Some(digest), Some(url), None) = (
+            fields.next(),
+            fields.next(),
+            fields.next(),
+            fields.next(),
+            fields.next(),
+        ) else {
+            return Err("invalid signed catalog entry".into());
+        };
+        if !name_ok(name)
+            || !version_ok(version)
+            || !bundle::valid_digest(digest)
+            || !bundle::valid_url(url)
+        {
             return Err("invalid signed catalog entry".into());
         }
-        let key = (fields[0].to_owned(), fields[1].to_owned());
-        let entry = Entry { digest: fields[2].into(), url: fields[3].into() };
-        if entries.insert(key, entry).is_some() || entries.len() > 4096 {
+        if entries.insert((name, version), (url, digest)).is_some() || entries.len() > 4096 {
             return Err("duplicate or excessive catalog entries".into());
         }
     }
-    Ok(entries)
+    Ok(Catalog { metadata, entries })
 }
 
-fn verify(data: &[u8], signature: &Path, key: &Path) -> Result<()> {
-    // Bound input sizes, reject links, and turn paths into absolute arguments.
-    limited(signature, 16384)?;
-    limited(key, 65536)?;
-    let signature = fs::canonicalize(signature)?;
-    let key = fs::canonicalize(key)?;
-    let mut child = Command::new("openssl")
-        .args(["dgst", "-sha256", "-verify"]).arg(key)
-        .arg("-signature").arg(signature)
-        .stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::null()).spawn()?;
-    let wrote = child.stdin.take().ok_or("no signature verification input")?.write_all(data);
-    let status = child.wait()?;
-    wrote?;
-    if !status.success() { return Err("catalog signature verification failed".into()); }
-    Ok(())
+fn public_key(path: &Path) -> Result<RsaPublicKey> {
+    let bytes = local::bounded(path, 65536)?;
+    let pem = std::str::from_utf8(&bytes).map_err(|_| "invalid RSA public key PEM")?;
+    let key = RsaPublicKey::from_public_key_pem(pem)
+        .or_else(|_| RsaPublicKey::from_pkcs1_pem(pem))
+        .map_err(|_| "invalid RSA public key PEM")?;
+    if key.n().bits() < 2048 {
+        return Err("RSA publisher key must be at least 2048 bits".into());
+    }
+    Ok(key)
 }
 
-fn signed_requests(path: &Path, signature: &Path, key: &Path, specs: &[&str])
-    -> Result<Vec<(String, String, String)>> {
+fn key_digest(key: &RsaPublicKey) -> Result<String> {
+    Ok(format!(
+        "{:x}",
+        Sha256::digest(key.to_public_key_der()?.as_bytes())
+    ))
+}
+
+pub fn fingerprint(path: &Path) -> Result<String> {
+    key_digest(&public_key(path)?)
+}
+
+fn fetch(
+    root: &Path,
+    repository: Option<&str>,
+    path: &Path,
+    signature: &Path,
+    key: &Path,
+    specs: &[&str],
+) -> Result<()> {
     if specs.is_empty() || specs.len() > bundle::MAX_BATCH {
         return Err("expected 1 to 32 signed package requests".into());
     }
-    let data = limited(path, MAX_CATALOG)?;
-    verify(&data, signature, key)?;
-    let entries = parse(&data)?;
+    let data = local::bounded(path, MAX_CATALOG)?;
+    let key = public_key(key)?;
+    let fingerprint = key_digest(&key)?;
+    let signature = local::bounded(signature, 16384)?;
+    if signature.len() != key.size() {
+        return Err("invalid RSA signature length".into());
+    }
+    let signature =
+        Signature::try_from(signature.as_slice()).map_err(|_| "invalid RSA signature encoding")?;
+    VerifyingKey::<Sha256>::new(key)
+        .verify(&data, &signature)
+        .map_err(|_| "catalog signature verification failed")?;
+    let catalog = parse(&data)?;
     let mut seen = BTreeSet::new();
     let mut requests = Vec::with_capacity(specs.len());
     for &spec in specs {
         let (name, version) = requirement(spec)?;
-        if !version_ok(&version) { return Err("signed fetch requires an exact version".into()); }
-        if !seen.insert((name.clone(), version.clone())) { return Err("duplicate package request".into()); }
-        let entry = entries.get(&(name, version)).ok_or("package absent from signed catalog")?;
-        requests.push((spec.to_owned(), entry.url.clone(), entry.digest.clone()));
+        if !version_ok(&version) {
+            return Err("signed fetch requires an exact version".into());
+        }
+        if !seen.insert(spec) {
+            return Err("duplicate package request".into());
+        }
+        let &(url, digest) = catalog
+            .entries
+            .get(&(name.as_str(), version.as_str()))
+            .ok_or("package absent from signed catalog")?;
+        requests.push((spec.to_owned(), url.to_owned(), digest.to_owned()));
     }
-    Ok(requests)
+    let digest = format!("{:x}", Sha256::digest(&data));
+    let _policy = freshness::authorize(
+        root,
+        repository,
+        catalog.metadata.as_ref(),
+        &fingerprint,
+        &digest,
+    )?;
+    let check_expiry = || match &catalog.metadata {
+        Some(metadata) => metadata.check_expiry(),
+        None => Ok(()),
+    };
+    if let [(spec, url, digest)] = requests.as_slice() {
+        bundle::fetch_checked(root, spec, url, digest, check_expiry)
+    } else {
+        bundle::fetch_many(root, &requests, check_expiry)
+    }
 }
 
-pub fn fetch_signed(root: &Path, path: &Path, signature: &Path, key: &Path, spec: &str) -> Result<()> {
-    let requests = signed_requests(path, signature, key, &[spec])?;
-    let (spec, url, digest) = &requests[0];
-    bundle::fetch(root, spec, url, digest)
+pub fn fetch_signed(
+    root: &Path,
+    path: &Path,
+    signature: &Path,
+    key: &Path,
+    spec: &str,
+) -> Result<()> {
+    fetch(root, None, path, signature, key, &[spec])
 }
 
-pub fn fetch_signed_many(root: &Path, path: &Path, signature: &Path, key: &Path, specs: &[&str]) -> Result<()> {
-    let requests = signed_requests(path, signature, key, specs)?;
-    bundle::fetch_many(root, &requests)
+pub fn fetch_signed_many(
+    root: &Path,
+    path: &Path,
+    signature: &Path,
+    key: &Path,
+    specs: &[&str],
+) -> Result<()> {
+    fetch(root, None, path, signature, key, specs)
+}
+
+pub fn fetch_protected(
+    root: &Path,
+    repository: &str,
+    path: &Path,
+    signature: &Path,
+    key: &Path,
+    specs: &[&str],
+) -> Result<()> {
+    fetch(root, Some(repository), path, signature, key, specs)
 }
 
 #[cfg(test)]
@@ -94,10 +194,15 @@ mod tests {
     #[test]
     fn rejects_duplicate_and_invalid_entries() {
         let header = format!("envforge-catalog-v1 {}\n", platform());
-        let row = format!("demo 1.0.0 {} https://example.invalid/demo.efpkg\n", "a".repeat(64));
+        let row = format!(
+            "demo 1.0.0 {} https://example.invalid/demo.efpkg\n",
+            "a".repeat(64)
+        );
         assert!(parse(format!("{header}{row}").as_bytes()).is_ok());
         assert!(parse(format!("{header}{row}{row}").as_bytes()).is_err());
-        assert!(parse(format!("{header}{}", row.replace("https://", "http://")).as_bytes()).is_err());
+        assert!(
+            parse(format!("{header}{}", row.replace("https://", "http://")).as_bytes()).is_err()
+        );
         assert!(parse(b"envforge-catalog-v1 wrong-platform\n").is_err());
     }
 }

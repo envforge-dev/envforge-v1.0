@@ -1,6 +1,8 @@
 # EnvForge V1 — independent native backend
 
-Private V1 repository. EnvForge no longer delegates to Pixi or requires it to be installed. This is an early independent package manager, not yet a general-purpose replacement for mature package ecosystems.
+EnvForge manages trusted, platform-specific native tools and runtimes. It
+resolves versions from a local registry, installs a digest-locked environment,
+and exports a capsule that can restore the environment offline.
 
 ## Supported workflow
 
@@ -30,7 +32,7 @@ envforge.toml supports a single dependencies table with quoted three-part numeri
 
 ## Trust and limitations
 
-Only trusted local registries and projects. No sandbox, general-purpose language runtimes, automatic public registry discovery or a bundled trust store. SHA-256 fingerprints cover payloads and dependency metadata. A trusted lock or expected digest is still required for authenticity. Payloads support native executables and bounded regular-file runtime trees under lib, share and include; no symlinks or activation scripts. No concurrent workspace mutations are supported. Child programs inherit the process environment and can access the host. The original external-backend tests are superseded by native-backend tests. See ROADMAP.md for current verification gates.
+Use trusted registries, projects, cache directories and publisher keys. SHA-256 fingerprints cover payloads and dependency metadata. Authenticity requires a trusted lock, digest or publisher key. Payloads support native executables and regular-file runtime trees under lib, share and include. An interprocess lock coordinates EnvForge workspace readers and writers. Active conflicting operations return a retryable error. Child programs inherit the process environment and can access the host. EnvForge does not provide a process sandbox, runtime acquisition or automatic public registry discovery. See [Security](SECURITY.md) for the trust boundary and [Release notes](RELEASE_NOTES.md) for migration details.
 
 
 ## Native bundles and repair
@@ -41,11 +43,16 @@ The command prints the SHA-256 digest. Publish the bundle and communicate its di
     envforge import demo=1.0.0 demo.efpkg <trusted-sha256>
     envforge fetch demo=1.0.0 https://your-registry.example/demo.efpkg <trusted-sha256>
 
-Fetch uses a trusted curl executable available on PATH for HTTPS transport, with no redirect following. Package resolution, cache, archive parsing and installation remain EnvForge's own. Cached bundles are checked against the expected digest. Fetch does not discover dependencies or package URLs automatically. Import checks the digest and validates all flat paths before publishing a package. Bundles are capped at 128 MiB and 8193 entries. No compression, arbitrary paths, links or special files. Registry versions are treated as immutable by import. A detached signed catalog can authenticate the package URL and digest against an explicitly trusted publisher key; see below.
+Fetch streams bundles using reqwest and rustls. It validates certificate chains and hostnames with bundled Web PKI roots, requires TLS 1.2 or later, and rejects redirects. For a private CA, set ENVFORGE_CA_BUNDLE to a trusted PEM certificate bundle. Each request has a 10-second connect timeout and a 120-second overall timeout. Timeouts, interrupted bodies and selected temporary HTTP errors get up to three attempts with short backoff. SHA-256 and the 128 MiB download limit are checked before cache publication. Cached bundles are checked against the expected digest before import. Fetch does not discover dependencies or package URLs automatically. Import checks the digest and validates all archive paths before publishing a package. Bundles are capped at 128 MiB and 8193 entries. No compression, arbitrary paths, links or special files. Registry versions are treated as immutable by import. A detached signed catalog can authenticate the package URL and digest against an explicitly trusted publisher key; see below.
 
-Run envforge repair explicitly to quarantine a corrupted environment and rebuild from the still-verified local registry. This is not automatic rollback after arbitrary application failures. Do not run concurrent mutations. Existing old lock files using FNV-1a must be regenerated with envforge lock after reviewing the local registry.
+Run envforge repair to stage and verify a replacement using the local registry before quarantining a corrupted environment. If publishing fails, EnvForge attempts to restore the prior directory and reports where the quarantine is if rollback also fails. Avoid direct registry edits while EnvForge is active. Existing old lock files using FNV-1a must be regenerated with envforge lock after reviewing the local registry.
 
 Version ranges accept * or comma-separated comparisons such as >=1.0.0,<2.0.0; no prerelease, caret, tilde or OR syntax. The solver selects the highest compatible numeric version via bounded backtracking. Locked execution pins previously chosen versions even if newer versions become available.
+
+V1 resolves up to 128 packages per environment. It accepts native bundles up
+to 128 MiB and capsules up to 256 MiB. On Unix, `doctor` and locked execution
+check installed file modes as well as content. Use `envforge repair` to
+restore the canonical permissions and bytes from the locked registry.
 
 
 ## Signed catalog and runtime example
@@ -68,14 +75,35 @@ Consumers explicitly supply the trusted public key:
     envforge fetch-signed catalog.txt catalog.sig publisher.pub node=22.0.0
 
 The catalog signature is checked before any download, including cache reuse.
-OpenSSL is used solely for detached signature verification, and curl for TLS
-transport. Neither is a package-management backend. Signed catalogs authenticate
-only the selected package URL and digest, not the trustworthiness of its code.
-There is no automatic key discovery, revocation, expiry, downgrade prevention
-or enforcement on manually imported local packages. Do not reuse untrusted keys.
+EnvForge verifies RSA PKCS#1 v1.5 with SHA-256 in process. It accepts PEM public keys
+in SubjectPublicKeyInfo and PKCS#1 format, with RSA moduli from 2048 to 4096 bits.
+Publishers using smaller keys need to distribute a replacement public key through
+a trusted channel and sign their catalogs again. Signed
+catalogs authenticate the selected package URL and digest. Run only trusted code.
+Legacy catalogs lack expiry and sequence checks. Key distribution and publisher
+identity are managed by the operator. Trust decisions for manually imported
+packages use their expected digests.
 Private publisher keys must never be committed.
 
-The Linux CI uses Rust integration tests to package Node.js, verify a detached publisher signature and transfer a bundle through a local TLS server using OpenSSL. It tests offline cache restoration, real JavaScript execution and reproducible locks. Linux TLS integration requires Node.js, curl and OpenSSL; Python is not required. Run locally with ENVFORGE_TEST_TLS=1 cargo test --locked on Linux.
+Use protected fetch to enforce signed expiration and a persistent sequence
+checkpoint. Enroll the repository with a trusted publisher key and checkpoint,
+then use `fetch-signed-protected`. The active trust store rejects legacy
+catalogs for enrolled and rotated-out keys. [Catalog freshness guide](CATALOG_FRESHNESS.md)
+
+Set `ENVFORGE_CA_BUNDLE` to a regular PEM file of at most 1 MiB for private
+CA trust. EnvForge rejects special files and checks the opened file again.
+On Unix, the open is nonblocking so a FIFO substituted after the path check
+cannot stall initialization. Local filesystem I/O is separate from the
+HTTPS request timeout.
+
+Linux TLS integration uses Rust tests and requires Node.js and the OpenSSL CLI
+to generate fixtures, serve the Node bundle, and verify compatibility with an
+external publisher workflow. A Rust TLS fixture exercises redirects, truncated
+responses, retry exhaustion, bad digests and size limits. The integration also
+covers untrusted certificates, hostname mismatch, malformed and undersized
+signing keys, batch download failure and offline cache reuse. Unit tests
+cover oversized CA input and Unix FIFOs. Run locally with
+`ENVFORGE_TEST_TLS=1 cargo test --locked` on Linux.
 
 
 ## Environment Capsules — portable verified workspaces
@@ -96,8 +124,8 @@ directory and publishes only after successful validation. It never intentionally
 overwrites an existing project. Use matching OS and CPU architecture, compatible
 host ABI and trusted package payloads. The capsule is not a sandbox, encrypted
 backup, OS image or application-source bundle. Cap: 256 MiB, 128 packages,
-128 MiB per package. No concurrent mutation support or guarantee of recovery
-after power loss. Existing registry metadata is still needed for export.
+128 MiB per package. A parent-directory lock coordinates EnvForge restore
+publication. Recovery after power loss is outside the V1 guarantees. Existing registry metadata is still needed for export.
 
 
 ## Practical runtimes and one-command start
@@ -143,9 +171,8 @@ A cross-platform integration test compiles a standalone Rust executable with
 rustc, packages its nested resources, verifies exact child exit status and
 restores it offline from a capsule. Linux additionally checks a signed package
 catalog, real HTTPS transfer, cache recovery and Node.js execution from Rust
-tests. curl and OpenSSL remain external HTTPS/signature utilities; the native
-engine does not delegate to another package manager. Moving transport and
-signature verification into Rust libraries is a separate future improvement.
+tests. HTTPS transport and catalog verification run inside EnvForge. Publishers and
+Linux integration fixtures can continue using OpenSSL.
 
 
 ## Shared package cache and signed batch downloads
@@ -167,10 +194,31 @@ Examples on Unix:
 On Windows PowerShell set $env:ENVFORGE_CACHE_DIR to an absolute directory.
 Use actual package versions and a trusted signed catalog. The batch command
 verifies the catalog and every requested entry before network access, rejects
-duplicate requests and accepts up to 32 exact package versions. Downloads run
-with at most four workers and stream verification with small buffers; import
-is serial. A failed download prevents all registry imports, but already verified
-cache files remain reusable. Import failure can leave earlier packages imported;
-this is not a whole-batch transaction. Concurrent mutation of the same project
-is still unsupported. The shared cache assumes trusted processes and directory
-ownership. No benchmark-based speed or disk-space claim has yet been established.
+duplicate requests and accepts up to 32 exact package versions. Downloads run with up to four workers sharing one HTTPS client and stream
+verification with 64 KiB buffers. Import is serial and processes one bounded
+bundle at a time. A failed download prevents all registry imports, but already verified
+cache files remain reusable. All new packages stage successfully before publication starts. EnvForge rolls
+back new publications on ordinary batch failure where the filesystem permits.
+A killed process can leave a verified subset or orphan stages. Retry the same
+batch to verify and complete it. The shared cache assumes trusted processes
+and directory ownership. Locked
+resolution looks up pinned versions directly. Start verifies the generation
+once before launch. Installed payloads remain workspace-local so modifying a
+registry file cannot change installed bytes through a shared hard link.
+
+### Local V1 measurements
+
+On one Linux Codespace, optimized builds ran nine alternating timed trials per
+version after warm-up. The fixture used one locked package with a 64 MiB
+payload, 4,000 other version directories, an installed generation and a
+populated cache. Against the preceding EnvForge baseline (`3b514a3`), median
+warm `start` fell from 354 ms to 240 ms and median offline `fetch` into an
+already-populated registry fell from 648 ms to 357 ms. The fixture produced
+byte-identical bundles and capsules across both builds. These timings cover
+local workloads on one host. Network throughput and cold-install performance
+remain unmeasured.
+
+The [Pixi comparison](BENCHMARKS.md) and [dependency graph scaling benchmark](BENCHMARKS_SCALE.md)
+include raw Hyperfine results and reproduction commands. The scaling run
+compares equivalent 10-, 50-, and 100-package outputs. Pixi also completed
+the 500-package fixture, which exceeds EnvForge's 128-package resolver cap.
