@@ -15,16 +15,16 @@ to make the repository public, create a tag, or publish a release.
 ## Release candidate validation
 
 - [x] Native CI passed on Linux, Windows, and macOS in
-  [run 46232873426](https://github.com/envforge-dev/envforge/actions/runs/46232873426).
+  [run 46232873426](https://github.com/envforge-dev/envforge-v1.0/actions/runs/46232873426).
   Tests, builds, and source-installer smoke tests passed. The source code is
   unchanged since that run; later changes were limited to release workflow and
   documentation.
 - [x] Intel macOS native Rust tests, release build, architecture and minimum
   supported OS checks, release-binary quick start, and archive upload passed
-  in [run 46238049922](https://github.com/envforge-dev/envforge/actions/runs/46238049922).
+  in [run 46238049922](https://github.com/envforge-dev/envforge-v1.0/actions/runs/46238049922).
 - [x] The Linux x86_64, Windows x86_64, and macOS Apple Silicon artifacts were
   built and uploaded successfully in
-  [run 46235527852](https://github.com/envforge-dev/envforge/actions/runs/46235527852).
+  [run 46235527852](https://github.com/envforge-dev/envforge-v1.0/actions/runs/46235527852).
 - [x] All four downloaded archives independently passed SHA-256 verification.
   Their executable architectures, archive contents, Apache 2.0 licenses, and
   target-specific third-party notices were checked. Checksums and artifact
@@ -34,9 +34,11 @@ to make the repository public, create a tag, or publish a release.
   passed its native quick-start and version checks in workflow run 46238049922.
 - [x] Windows source-installer smoke testing passed in native CI. macOS
   source-installer smoke testing passed on `macos-latest`.
-- [ ] Windows and Apple Silicon release-archive quick starts were not run.
-  This Codespace cannot natively execute those binaries; avoid rebuilding
-  successful release artifacts solely for these checks.
+- [ ] Windows and Apple Silicon release-archive smoke tests remain pending.
+  The first attempt failed during artifact download after the repository
+  rename, and the corrected workflow could not be dispatched automatically
+  (HTTP 403). Manually run [Release archive smoke tests](https://github.com/envforge-dev/envforge-v1.0/actions/workflows/release-archive-smoke.yml)
+  on `main`; the workflow consumes the existing artifacts and does not rebuild.
 - [x] Apache 2.0 project license and target-filtered third-party notices are
   present in all four archives.
 - [x] Release notes, platform installation guidance, security-review status,

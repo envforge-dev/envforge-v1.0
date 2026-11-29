@@ -4,7 +4,7 @@
 
 Please report suspected security vulnerabilities privately. Use GitHub's
 **Report a vulnerability** option on the repository Security tab (or the
-[private advisory form](https://github.com/envforge-dev/envforge/security/advisories/new)
+[private advisory form](https://github.com/envforge-dev/envforge-v1.0/security/advisories/new)
 if it is enabled). Do not open a public issue or discussion, and do not include
 working exploit details in public comments. If private vulnerability reporting
 is unavailable, contact the repository owner through a private channel listed

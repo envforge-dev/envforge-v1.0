@@ -35,10 +35,10 @@ workflow artifacts, not published GitHub Release assets:
 
 | Platform | Archive | SHA-256 | Artifact |
 | --- | --- | --- | --- |
-| Linux x86_64 | `envforge-v0.1.0-linux-x86_64.tar.gz` | `24e9a9e84a12fe36e9dd02f5309bc6e12f982c9da1cdf88e0d58b5c35cc325b8` | [Download](https://github.com/envforge-dev/envforge/actions/runs/46235527852/artifacts/15300110526) |
-| Windows x86_64 | `envforge-v0.1.0-windows-x86_64.zip` | `e6aac915a1736a7ca1913591372879556c332064ef936e71758225bbc91c1963` | [Download](https://github.com/envforge-dev/envforge/actions/runs/46235527852/artifacts/15300051396) |
-| macOS Apple Silicon (arm64) | `envforge-v0.1.0-macos-aarch64.tar.gz` | `9d7d839ab726020d0bb3d9c597ea666393daea4a5aefbbb65b7187d71ac3f81b` | [Download](https://github.com/envforge-dev/envforge/actions/runs/46235527852/artifacts/15299374516) |
-| macOS Intel (x86_64) | `envforge-v0.1.0-macos-x86_64.tar.gz` | `07ec95106d6b1fd8ad1c920fb0ba6b7710e5fd3c0b25249018d2dee4f76a4033` | [Download](https://github.com/envforge-dev/envforge/actions/runs/46238049922/artifacts/15300609251) |
+| Linux x86_64 | `envforge-v0.1.0-linux-x86_64.tar.gz` | `24e9a9e84a12fe36e9dd02f5309bc6e12f982c9da1cdf88e0d58b5c35cc325b8` | [Download](https://github.com/envforge-dev/envforge-v1.0/actions/runs/46235527852/artifacts/15300110526) |
+| Windows x86_64 | `envforge-v0.1.0-windows-x86_64.zip` | `e6aac915a1736a7ca1913591372879556c332064ef936e71758225bbc91c1963` | [Download](https://github.com/envforge-dev/envforge-v1.0/actions/runs/46235527852/artifacts/15300051396) |
+| macOS Apple Silicon (arm64) | `envforge-v0.1.0-macos-aarch64.tar.gz` | `9d7d839ab726020d0bb3d9c597ea666393daea4a5aefbbb65b7187d71ac3f81b` | [Download](https://github.com/envforge-dev/envforge-v1.0/actions/runs/46235527852/artifacts/15299374516) |
+| macOS Intel (x86_64) | `envforge-v0.1.0-macos-x86_64.tar.gz` | `07ec95106d6b1fd8ad1c920fb0ba6b7710e5fd3c0b25249018d2dee4f76a4033` | [Download](https://github.com/envforge-dev/envforge-v1.0/actions/runs/46238049922/artifacts/15300609251) |
 
 Each archive has a sibling `.sha256` file. The values above are SHA-256
 digests of the archive files, independently recomputed after downloading all
@@ -50,15 +50,15 @@ macOS 10.13 or later.
 
 ## Verification
 
-- Release workflow [46235527852](https://github.com/envforge-dev/envforge/actions/runs/46235527852)
+- Release workflow [46235527852](https://github.com/envforge-dev/envforge-v1.0/actions/runs/46235527852)
   built and uploaded Linux x86_64, Windows x86_64, and macOS Apple Silicon.
 - Intel-only workflow
-  [46238049922](https://github.com/envforge-dev/envforge/actions/runs/46238049922)
+  [46238049922](https://github.com/envforge-dev/envforge-v1.0/actions/runs/46238049922)
   passed native Rust tests, binary architecture and minimum-version checks,
   release binary quick-start tests, version verification, packaging, and upload
   on `macos-15-intel`.
 - Native CI
-  [46232873426](https://github.com/envforge-dev/envforge/actions/runs/46232873426)
+  [46232873426](https://github.com/envforge-dev/envforge-v1.0/actions/runs/46232873426)
   passed tests, builds, and source-installer smoke tests on Linux, Windows, and
   macOS. Its source code is identical to this release candidate; later changes
   were limited to release workflow and documentation.
@@ -66,11 +66,20 @@ macOS 10.13 or later.
   `init`, the documented quick start, `doctor`, `exec`, and `start`. The
   downloaded Intel archive was previously exercised through its native
   quick-start workflow.
-- Windows and Apple Silicon archives were not executed here, and their
-  release-archive quick starts were not run. Their native builds, target
+- Windows and Apple Silicon archives have not yet been executed, and their
+  release-archive quick starts remain pending. Their native builds, target
   architectures, packaging, versions, notices, and checksums were verified.
   Windows source-installer smoke testing passed in native CI; macOS
   source-installer smoke testing passed on `macos-latest`.
+
+The first release-archive smoke attempt,
+[46242504379](https://github.com/envforge-dev/envforge-v1.0/actions/runs/46242504379),
+failed during artifact download because it referenced the repository's former
+name; neither native test job reached validation. The download references now
+use the current repository identity. An automatic dispatch of the corrected
+workflow was rejected with HTTP 403, so Windows and Apple Silicon smoke tests
+are still pending. Manually run [Release archive smoke tests](https://github.com/envforge-dev/envforge-v1.0/actions/workflows/release-archive-smoke.yml)
+on `main`.
 
 The three artifacts from run 46235527852 and the Intel artifact from run
 46238049922 are retained until December 29, 2026. No GitHub Release or public
