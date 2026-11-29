@@ -1,0 +1,157 @@
+name: Release archive smoke tests
+
+on:
+  workflow_dispatch:
+
+permissions:
+  actions: read
+  contents: read
+
+jobs:
+  windows-x86_64:
+    runs-on: windows-latest
+    timeout-minutes: 20
+    env:
+      RUSTUP_TOOLCHAIN: stable
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install stable Rust for the quick-start fixture
+        run: rustup toolchain install stable --profile minimal
+      - uses: actions/download-artifact@v4
+        with:
+          name: envforge-v0.1.0-windows-x86_64
+          path: ${{ runner.temp }}/windows-artifact
+          repository: envforge-dev/envforge
+          run-id: "46235527852"
+          github-token: ${{ github.token }}
+      - name: Verify and test the Windows release archive
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          if ($env:PROCESSOR_ARCHITECTURE -ne "AMD64") { throw "Expected a native x86_64 Windows runner." }
+
+          $artifact = Join-Path $env:RUNNER_TEMP "windows-artifact"
+          $archive = Join-Path $artifact "envforge-v0.1.0-windows-x86_64.zip"
+          $checksumFile = "$archive.sha256"
+          $line = (Get-Content $checksumFile -Raw).Trim()
+          if ($line -notmatch '^([0-9a-f]{64})\s+\*?envforge-v0\.1\.0-windows-x86_64\.zip$') {
+            throw "Unexpected Windows archive checksum format."
+          }
+          $actual = (Get-FileHash $archive -Algorithm SHA256).Hash.ToLowerInvariant()
+          if ($actual -ne $Matches[1]) { throw "Windows archive SHA-256 mismatch." }
+
+          Expand-Archive -Path $archive -DestinationPath $artifact
+          $script:Binary = Join-Path $artifact "envforge.exe"
+          foreach ($file in @("LICENSE", "THIRD_PARTY_NOTICES.txt")) {
+            if (-not (Test-Path (Join-Path $artifact $file) -PathType Leaf)) {
+              throw "Windows archive is missing $file."
+            }
+          }
+          if ((& $script:Binary --version) -ne "envforge 0.1.0" -or $LASTEXITCODE -ne 0) {
+            throw "Windows release binary version check failed."
+          }
+
+          function Invoke-EnvForge {
+            param([Parameter(Mandatory = $true)][string[]]$Arguments)
+            $output = & $script:Binary @Arguments
+            if ($LASTEXITCODE -ne 0) { throw "envforge $($Arguments -join ' ') failed." }
+            return ($output -join "`n").Trim()
+          }
+
+          $workspace = Join-Path $env:RUNNER_TEMP "envforge-windows-quickstart"
+          New-Item -ItemType Directory -Force -Path $workspace | Out-Null
+          Set-Location $workspace
+          Invoke-EnvForge @("init") | Out-Null
+          & "$env:GITHUB_WORKSPACE\examples\quickstart\prepare.ps1"
+          if ($LASTEXITCODE -ne 0) { throw "Could not prepare the native Windows fixture." }
+          Invoke-EnvForge @("add", "hello=1.0.0") | Out-Null
+          Invoke-EnvForge @("lock") | Out-Null
+          Invoke-EnvForge @("install") | Out-Null
+          Invoke-EnvForge @("doctor") | Out-Null
+          if ((Invoke-EnvForge @("exec", "hello", "--version")) -ne "hello 1.0.0") {
+            throw "Windows exec version check failed."
+          }
+          $greeting = "Hello from a locked EnvForge environment!"
+          if ((Invoke-EnvForge @("exec", "hello")) -ne $greeting) { throw "Windows exec failed." }
+          if ((Invoke-EnvForge @("start", "hello")) -ne $greeting) { throw "Windows start failed." }
+
+          $capsule = Join-Path $env:RUNNER_TEMP "envforge-windows.efcap"
+          $digest = Invoke-EnvForge @("capsule-export", $capsule)
+          if ($digest -notmatch '^[0-9a-f]{64}$') { throw "Capsule export returned an invalid digest." }
+          $restoreParent = Join-Path $env:RUNNER_TEMP "envforge-windows-restore"
+          New-Item -ItemType Directory -Force -Path $restoreParent | Out-Null
+          $restored = Join-Path $restoreParent "workspace"
+          Invoke-EnvForge @("capsule-restore", $capsule, $digest, $restored) | Out-Null
+          Set-Location $restored
+          if ((Invoke-EnvForge @("doctor")) -ne "Environment matches manifest, lock and local registry.") {
+            throw "Restored Windows capsule doctor check failed."
+          }
+          if ((Invoke-EnvForge @("exec", "hello")) -ne $greeting) { throw "Restored Windows capsule exec failed." }
+          if ((Invoke-EnvForge @("start", "hello")) -ne $greeting) { throw "Restored Windows capsule start failed." }
+
+  macos-aarch64:
+    runs-on: macos-latest
+    timeout-minutes: 20
+    env:
+      RUSTUP_TOOLCHAIN: stable
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install stable Rust for the quick-start fixture
+        run: rustup toolchain install stable --profile minimal
+      - uses: actions/download-artifact@v4
+        with:
+          name: envforge-v0.1.0-macos-aarch64
+          path: ${{ runner.temp }}/macos-artifact
+          repository: envforge-dev/envforge
+          run-id: "46235527852"
+          github-token: ${{ github.token }}
+      - name: Verify and test the Apple Silicon release archive
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(uname -m)" = "arm64"
+
+          artifact="$RUNNER_TEMP/macos-artifact"
+          archive="$artifact/envforge-v0.1.0-macos-aarch64.tar.gz"
+          (
+            cd "$artifact"
+            shasum -a 256 -c "$(basename "$archive").sha256"
+          )
+          unpack="$RUNNER_TEMP/macos-unpack"
+          mkdir -p "$unpack"
+          tar -xzf "$archive" -C "$unpack"
+          root="$unpack/envforge-v0.1.0-macos-aarch64"
+          binary="$root/envforge"
+          test -f "$root/LICENSE"
+          test -f "$root/THIRD_PARTY_NOTICES.txt"
+          description="$(file "$binary")"
+          printf '%s\n' "$description"
+          [[ "$description" == *"Mach-O 64-bit executable arm64"* ]]
+          test "$(lipo -archs "$binary")" = "arm64"
+          test "$("$binary" --version)" = "envforge 0.1.0"
+
+          workspace="$RUNNER_TEMP/envforge-macos-quickstart"
+          mkdir -p "$workspace"
+          cd "$workspace"
+          "$binary" init
+          sh "$GITHUB_WORKSPACE/examples/quickstart/prepare.sh"
+          "$binary" add hello=1.0.0
+          "$binary" lock
+          "$binary" install
+          "$binary" doctor
+          test "$("$binary" exec hello --version)" = "hello 1.0.0"
+          greeting="Hello from a locked EnvForge environment!"
+          test "$("$binary" exec hello)" = "$greeting"
+          test "$("$binary" start hello)" = "$greeting"
+
+          capsule="$RUNNER_TEMP/envforge-macos.efcap"
+          digest="$("$binary" capsule-export "$capsule")"
+          [[ "$digest" =~ ^[0-9a-f]{64}$ ]]
+          restore_parent="$RUNNER_TEMP/envforge-macos-restore"
+          mkdir -p "$restore_parent"
+          restored="$restore_parent/workspace"
+          "$binary" capsule-restore "$capsule" "$digest" "$restored"
+          cd "$restored"
+          "$binary" doctor
+          test "$("$binary" exec hello)" = "$greeting"
+          test "$("$binary" start hello)" = "$greeting"
