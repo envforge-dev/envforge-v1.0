@@ -21,7 +21,7 @@ jobs:
         with:
           name: envforge-v0.1.0-windows-x86_64
           path: ${{ runner.temp }}/windows-artifact
-          repository: envforge-dev/envforge
+          repository: ${{ github.repository }}
           run-id: "46235527852"
           github-token: ${{ github.token }}
       - name: Verify and test the Windows release archive
@@ -102,7 +102,7 @@ jobs:
         with:
           name: envforge-v0.1.0-macos-aarch64
           path: ${{ runner.temp }}/macos-artifact
-          repository: envforge-dev/envforge
+          repository: ${{ github.repository }}
           run-id: "46235527852"
           github-token: ${{ github.token }}
       - name: Verify and test the Apple Silicon release archive
