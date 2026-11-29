@@ -8,22 +8,53 @@ on:
         required: true
         default: v0.1.0
         type: string
+      platform:
+        description: Build all platforms or only one native artifact
+        required: true
+        default: all
+        type: choice
+        options:
+          - all
+          - linux-x86_64
+          - windows-x86_64
+          - macos-aarch64
+          - macos-x86_64
 
 permissions:
   contents: read
 
 jobs:
+  select:
+    runs-on: ubuntu-latest
+    outputs:
+      matrix: ${{ steps.platforms.outputs.matrix }}
+    steps:
+      - id: platforms
+        env:
+          PLATFORM: ${{ inputs.platform }}
+        run: |
+          python3 - <<'PY' >> "$GITHUB_OUTPUT"
+          import json
+          import os
+
+          platforms = [
+              {"platform": "linux-x86_64", "os": "ubuntu-latest", "system": "linux"},
+              {"platform": "macos-aarch64", "os": "macos-latest", "system": "macos"},
+              {"platform": "macos-x86_64", "os": "macos-15-intel", "system": "macos"},
+              {"platform": "windows-x86_64", "os": "windows-latest", "system": "windows"},
+          ]
+          selected = os.environ["PLATFORM"]
+          if selected != "all":
+              platforms = [item for item in platforms if item["platform"] == selected]
+          if not platforms:
+              raise SystemExit(f"Unknown platform selection: {selected}")
+          print(f"matrix={json.dumps({'include': platforms}, separators=(',', ':'))}")
+          PY
   build:
+    needs: select
     strategy:
       fail-fast: false
-      matrix:
-        include:
-          - os: ubuntu-latest
-            system: linux
-          - os: macos-latest
-            system: macos
-          - os: windows-latest
-            system: windows
+      matrix: ${{ fromJSON(needs.select.outputs.matrix) }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 20
     env:
@@ -34,8 +65,63 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.x"
+      - name: Run native Rust tests on Intel macOS
+        if: matrix.platform == 'macos-x86_64'
+        run: cargo +stable test --locked
+        env:
+          MACOSX_DEPLOYMENT_TARGET: "10.13"
       - name: Build release binary
+        if: matrix.platform != 'macos-x86_64'
         run: cargo +stable build --release --locked
+      - name: Build Intel macOS release binary
+        if: matrix.platform == 'macos-x86_64'
+        run: cargo +stable build --release --locked
+        env:
+          MACOSX_DEPLOYMENT_TARGET: "10.13"
+      - name: Verify Intel macOS binary architecture and minimum version
+        if: matrix.platform == 'macos-x86_64'
+        shell: bash
+        env:
+          MACOSX_DEPLOYMENT_TARGET: "10.13"
+        run: |
+          set -eu
+          binary="target/release/envforge"
+          host="$(rustc -vV | sed -n 's/^host: //p')"
+          test "$host" = "x86_64-apple-darwin"
+          description="$(file "$binary")"
+          printf '%s\n' "$description"
+          [[ "$description" == *"Mach-O 64-bit executable x86_64"* ]]
+          architectures="$(lipo -archs "$binary")"
+          printf 'Architectures: %s\n' "$architectures"
+          test "$architectures" = "x86_64"
+          minimum="$(otool -l "$binary" | awk '
+            $1 == "cmd" && $2 == "LC_BUILD_VERSION" { mode = "build"; next }
+            $1 == "cmd" && $2 == "LC_VERSION_MIN_MACOSX" { mode = "legacy"; next }
+            $1 == "cmd" { mode = ""; next }
+            mode == "build" && $1 == "minos" { print $2; exit }
+            mode == "legacy" && $1 == "version" { print $2; exit }
+          ')"
+          test "$minimum" = "$MACOSX_DEPLOYMENT_TARGET"
+          printf 'Minimum macOS version: %s\n' "$minimum"
+      - name: Test release binary quick start on Intel macOS
+        if: matrix.platform == 'macos-x86_64'
+        shell: bash
+        run: |
+          set -eu
+          binary="$GITHUB_WORKSPACE/target/release/envforge"
+          workspace="$RUNNER_TEMP/envforge-quickstart"
+          test "$("$binary" --version)" = "envforge 0.1.0"
+          mkdir -p "$workspace"
+          cd "$workspace"
+          "$binary" init
+          sh "$GITHUB_WORKSPACE/examples/quickstart/prepare.sh"
+          "$binary" add hello=1.0.0
+          "$binary" lock
+          "$binary" install
+          "$binary" doctor
+          test "$("$binary" exec hello --version)" = "hello 1.0.0"
+          test "$("$binary" exec hello)" = "Hello from a locked EnvForge environment!"
+          test "$("$binary" start hello)" = "Hello from a locked EnvForge environment!"
       - name: Resolve native artifact platform
         id: platform
         shell: bash

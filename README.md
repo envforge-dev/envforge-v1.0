@@ -93,6 +93,11 @@ administrator access. Release archives are prepared by the manual workflow,
 but are not yet published; see [RELEASE_NOTES.md](RELEASE_NOTES.md) and
 [RELEASE_CHECKLIST.md](RELEASE_CHECKLIST.md).
 
+On macOS, use the native archive for your Mac: Intel (x86_64) uses
+`envforge-v0.1.0-macos-x86_64` and supports macOS 10.13 or later; Apple Silicon
+(arm64) uses `envforge-v0.1.0-macos-aarch64`. These are workflow artifacts,
+not published GitHub release downloads.
+
 ## Package and lock model
 
 The registry is a trusted local directory with one package directory per
