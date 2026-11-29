@@ -1,0 +1,45 @@
+name: Bug report
+description: Report a reproducible EnvForge problem
+title: "[Bug]: "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Do not include credentials, private keys, personal data, or sensitive project files.
+        For security vulnerabilities, use the private reporting instructions in SECURITY.md.
+  - type: input
+    id: version
+    attributes:
+      label: EnvForge version
+      description: Include the output of `envforge --version`.
+      placeholder: envforge 0.1.0
+    validations:
+      required: true
+  - type: input
+    id: platform
+    attributes:
+      label: Operating system and architecture
+      placeholder: Linux x86_64
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      description: Provide a minimal sequence of commands and safe sample inputs.
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: Expected behavior
+    validations:
+      required: true
+  - type: textarea
+    id: actual
+    attributes:
+      label: Actual behavior
+      description: Remove secrets, tokens, private URLs, and personal information from logs.
+    validations:
+      required: true

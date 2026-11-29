@@ -14,14 +14,14 @@ Do not claim general ecosystem parity or security isolation.
 - [x] Document trust boundaries and supported package format
 
 ## Verification
-- [x] Previous native backend (a298da7) passed Windows, macOS and Linux CI: https://github.com/staybrokerhelp-web/envforge/actions/runs/46176974256
-- [x] Consolidated signed-catalog implementation CI succeeded on all three platforms at cecb8f6: https://github.com/staybrokerhelp-web/envforge/actions/runs/46177435529
+- [x] Previous native backend (8bdcedc) passed Windows, macOS and Linux CI: https://github.com/envforge-dev/envforge/actions/runs/46176974256
+- [x] Consolidated signed-catalog implementation CI succeeded on all three platforms at 3a48af1: https://github.com/envforge-dev/envforge/actions/runs/46177435529
 - [x] Implement deterministic full-environment capsules, digest-pinned offline restore into a new workspace, and native/Node.js regression source
-- [x] Capsule CI passed at c01621a: https://github.com/staybrokerhelp-web/envforge/actions/runs/46177746176
+- [x] Capsule CI passed at 23916a0: https://github.com/envforge-dev/envforge/actions/runs/46177746176
 - [x] Implement bounded nested runtime trees, portable path checks, locked start, source install scripts and Linux CPython integration test
-- [x] Nested runtime and CPython CI passed at 84feee6: https://github.com/staybrokerhelp-web/envforge/actions/runs/46178576621
+- [x] Nested runtime and CPython CI passed at 61b18dd: https://github.com/envforge-dev/envforge/actions/runs/46178576621
 - [x] Replace Python test orchestration and setup with Rust integration tests; compile and package an actual Rust executable with nested resources; retain signed TLS, offline cache and Node.js coverage.
-- [x] Rust-only CI passed at de8d99b: https://github.com/staybrokerhelp-web/envforge/actions/runs/46178889693
+- [x] Rust-only CI passed at e9e307f: https://github.com/envforge-dev/envforge/actions/runs/46178889693
 - [x] Implement opt-in digest-addressed shared download cache, streaming integrity verification, bounded parallel signed package download and offline cache regression source.
 - [x] Use reqwest with rustls for HTTPS-only download and the Rust rsa crate for detached catalog verification.
 - [x] Add local regression coverage for certificate and hostname validation, redirects, size limits, retries, corrupt bodies, batch failures and repair staging failures.

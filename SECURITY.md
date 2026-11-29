@@ -1,5 +1,21 @@
 # EnvForge V1 security boundaries
 
+## Reporting a vulnerability
+
+Please report suspected security vulnerabilities privately. Use GitHub's
+**Report a vulnerability** option on the repository Security tab (or the
+[private advisory form](https://github.com/envforge-dev/envforge/security/advisories/new)
+if it is enabled). Do not open a public issue or discussion, and do not include
+working exploit details in public comments. If private vulnerability reporting
+is unavailable, contact the repository owner through a private channel listed
+on their GitHub profile and include only the information needed to investigate.
+
+Please describe the affected version or commit, impact, prerequisites, and a
+minimal reproduction. Redact tokens, credentials, personal information, and
+customer data. The maintainers will acknowledge a report within five business
+days where possible and coordinate a fix and disclosure timeline with the
+reporter. Do not test against systems you do not own or have permission to test.
+
 Use EnvForge in a trusted user-owned workspace, registry, cache, and publisher
 trust directory. The workspace lock coordinates EnvForge processes. Other
 tools that write these directories need separate coordination. Installed

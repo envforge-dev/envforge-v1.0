@@ -1,0 +1,29 @@
+name: Feature request
+description: Suggest an improvement within EnvForge's intended scope
+title: "[Feature]: "
+labels: ["enhancement"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        EnvForge V1 is deliberately scoped. Requests that require a new package ecosystem,
+        automatic runtime acquisition, or process sandboxing may be outside its current direction.
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem to solve
+      description: Describe the user need, not just the proposed implementation.
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed solution
+    validations:
+      required: true
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Alternatives considered
+    validations:
+      required: false

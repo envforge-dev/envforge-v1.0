@@ -1,0 +1,115 @@
+name: Release binaries
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Release version used in artifact names (for example v0.1.0)
+        required: true
+        default: v0.1.0
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            system: linux
+          - os: macos-latest
+            system: macos
+          - os: windows-latest
+            system: windows
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    env:
+      RUSTUP_TOOLCHAIN: stable
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup toolchain install stable --profile minimal
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.x"
+      - name: Build release binary
+        run: cargo +stable build --release --locked
+      - name: Resolve native artifact platform
+        id: platform
+        shell: bash
+        run: |
+          set -eu
+          host="$(rustc -vV | sed -n 's/^host: //p')"
+          arch="${host%%-*}"
+          case "${{ matrix.system }}:$host" in
+            linux:*linux*) platform="linux-$arch" ;;
+            macos:*apple-darwin) platform="macos-$arch" ;;
+            windows:*windows*) platform="windows-$arch" ;;
+            *) echo "Unexpected native Rust host: $host" >&2; exit 1 ;;
+          esac
+          echo "value=$platform" >> "$GITHUB_OUTPUT"
+      - name: Collect third-party license and notice texts
+        shell: bash
+        env:
+          RUSTUP_TOOLCHAIN: stable
+        run: |
+          set -eu
+          rust_target="$(rustc -vV | sed -n 's/^host: //p')"
+          python scripts/package-third-party-notices.py \
+            --target "$rust_target" \
+            --output "$RUNNER_TEMP/THIRD_PARTY_NOTICES.txt"
+      - name: Package and checksum Unix binary
+        if: runner.os != 'Windows'
+        shell: bash
+        env:
+          VERSION: ${{ inputs.version }}
+          PLATFORM: ${{ steps.platform.outputs.value }}
+        run: |
+          set -eu
+          [[ "$VERSION" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "Version must look like v0.1.0." >&2; exit 1; }
+          expected="envforge ${VERSION#v}"
+          actual="$(target/release/envforge --version)"
+          test "$actual" = "$expected"
+          name="envforge-${VERSION}-${PLATFORM}"
+          mkdir "$name"
+          cp target/release/envforge "$name/envforge"
+          cp LICENSE "$name/LICENSE"
+          cp "$RUNNER_TEMP/THIRD_PARTY_NOTICES.txt" "$name/THIRD_PARTY_NOTICES.txt"
+          tar -czf "$name.tar.gz" "$name"
+          if command -v sha256sum >/dev/null 2>&1; then
+            sha256sum "$name.tar.gz" > "$name.tar.gz.sha256"
+          else
+            shasum -a 256 "$name.tar.gz" > "$name.tar.gz.sha256"
+          fi
+          mkdir dist
+          mv "$name.tar.gz" "$name.tar.gz.sha256" dist/
+      - name: Package and checksum Windows binary
+        if: runner.os == 'Windows'
+        shell: pwsh
+        env:
+          VERSION: ${{ inputs.version }}
+          PLATFORM: ${{ steps.platform.outputs.value }}
+        run: |
+          if ($env:VERSION -notmatch '^v\d+\.\d+\.\d+$') { throw "Version must look like v0.1.0." }
+          $expected = "envforge $($env:VERSION.Substring(1))"
+          $actual = & ./target/release/envforge.exe --version
+          if ($LASTEXITCODE -ne 0 -or $actual -ne $expected) { throw "Release binary version does not match the requested version." }
+          $name = "envforge-$env:VERSION-$env:PLATFORM"
+          New-Item -ItemType Directory -Path $name | Out-Null
+          Copy-Item target/release/envforge.exe (Join-Path $name "envforge.exe")
+          Copy-Item LICENSE (Join-Path $name "LICENSE")
+          Copy-Item (Join-Path $env:RUNNER_TEMP "THIRD_PARTY_NOTICES.txt") (Join-Path $name "THIRD_PARTY_NOTICES.txt")
+          Compress-Archive -Path (Join-Path $name "*") -DestinationPath "$name.zip"
+          $hash = (Get-FileHash "$name.zip" -Algorithm SHA256).Hash.ToLowerInvariant()
+          "$hash  $name.zip" | Set-Content "$name.zip.sha256" -Encoding ascii
+          New-Item -ItemType Directory -Path dist | Out-Null
+          Move-Item "$name.zip" dist/
+          Move-Item "$name.zip.sha256" dist/
+      - uses: actions/upload-artifact@v4
+        with:
+          name: envforge-${{ inputs.version }}-${{ steps.platform.outputs.value }}
+          path: dist/*
+          if-no-files-found: error
+          retention-days: 30

@@ -31,15 +31,40 @@ and Internet-scale dependency resolution are outside the V1 scope.
 
 ## Platform verification
 
-Linux x86-64 is the local verification platform. The source installer was
-exercised offline with the locked dependency cache. Its installed binary
-matched the locked release build byte for byte. The default optimized
-Linux executable is 5,550,720 bytes (5.29 MiB).
+The latest recorded native CI run before this release-preparation change
+completed successfully on November 29, 2026:
 
-All 37 Linux tests passed with real TLS enabled. Formatting, strict Clippy,
-the locked release build, and whitespace checks also passed.
+- Linux (`ubuntu-latest`): tests, release build, and Unix source-installer
+  smoke test passed.
+- macOS (`macos-latest`): tests, release build, and Unix source-installer
+  smoke test passed.
+- Windows (`windows-latest`): tests, release build, and Windows source-installer
+  smoke test passed.
 
-All targets in the Windows x86-64 GNU cross-check compiled with warnings
-denied. The macOS x86-64 cross-check was blocked by missing SDK headers
-for the TLS dependency. Native Windows and macOS runtime and installer
-verification remain release gates.
+Run: [CI #46215931824](https://github.com/envforge-dev/envforge/actions/runs/46215931824).
+It verifies the native test/build/install workflows for the source tree before
+the identity rewrite and release-preparation changes, not the current release
+candidate.
+Rerun CI on the final release candidate before tagging. The Linux TLS fixture
+coverage is platform-specific; passing the matrix does not imply identical
+TLS fixture coverage on all three systems.
+
+The release binary workflow in `.github/workflows/release-build.yml` is
+manual-only and uploads checksummed build artifacts. It has not been run;
+the release binaries and their checksums are therefore not yet verified or
+available for download. It does not publish a GitHub Release.
+
+On Linux, the source installer and quick-start were tested from an isolated
+Cargo cache and fresh workspace. Formatting, strict Clippy, and all 37 Rust
+tests passed, including the TLS integration tests. Windows and macOS clean
+quick-start and release-artifact tests remain pending.
+
+The release archive builder includes the project license and the license/notice
+texts for the dependencies selected for each native target. Review details are
+in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
+
+For V1 performance measurements and their workload limitations, see
+[BENCHMARKS.md](BENCHMARKS.md), [BENCHMARKS_SCALE.md](BENCHMARKS_SCALE.md),
+and the checked-in raw result files. Benchmark results are local measurements,
+not cross-platform performance claims. See [SECURITY-REVIEW.md](SECURITY-REVIEW.md)
+for the sanitized history audit and identity-metadata remediation.
