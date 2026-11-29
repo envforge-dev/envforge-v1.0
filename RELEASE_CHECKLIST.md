@@ -34,11 +34,15 @@ to make the repository public, create a tag, or publish a release.
   passed its native quick-start and version checks in workflow run 46238049922.
 - [x] Windows source-installer smoke testing passed in native CI. macOS
   source-installer smoke testing passed on `macos-latest`.
-- [ ] Windows and Apple Silicon release-archive smoke tests remain pending.
-  The first attempt failed during artifact download after the repository
-  rename, and the corrected workflow could not be dispatched automatically
-  (HTTP 403). Manually run [Release archive smoke tests](https://github.com/envforge-dev/envforge-v1.0/actions/workflows/release-archive-smoke.yml)
-  on `main`; the workflow consumes the existing artifacts and does not rebuild.
+- [x] Windows x86_64 and Apple Silicon release-archive smoke tests passed in
+  [run 46243421058](https://github.com/envforge-dev/envforge-v1.0/actions/runs/46243421058).
+  Both jobs downloaded the existing archives, verified SHA-256, native
+  executable architecture and version, checked the Apache 2.0 license and
+  third-party notices, then passed initialization, dependency resolution,
+  locking, installation, doctor, exec, and start.
+- [x] Both native jobs exported a capsule, restored it into a fresh workspace
+  without network access, and passed doctor, exec, and start checks from the
+  restored environment.
 - [x] Apache 2.0 project license and target-filtered third-party notices are
   present in all four archives.
 - [x] Release notes, platform installation guidance, security-review status,

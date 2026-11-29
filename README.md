@@ -95,7 +95,12 @@ but are not yet published; see [RELEASE_NOTES.md](RELEASE_NOTES.md) and
 
 On macOS, use the native archive for your Mac: Intel (x86_64) uses
 `envforge-v0.1.0-macos-x86_64` and supports macOS 10.13 or later; Apple Silicon
-(arm64) uses `envforge-v0.1.0-macos-aarch64`. These are workflow artifacts,
+(arm64) uses `envforge-v0.1.0-macos-aarch64`. Linux x86_64 and Windows x86_64
+archives are also available as workflow artifacts. All four native archives
+passed checksum, architecture, packaged license/notices, and native
+quick-start checks; Windows and Apple Silicon also passed offline capsule
+restoration and execution checks. See [release notes](RELEASE_NOTES.md) for
+artifact links and verification details. These remain workflow artifacts,
 not published GitHub release downloads.
 
 ## Package and lock model
@@ -159,12 +164,15 @@ packages before execution. For private vulnerability reporting, see
 
 ## Platform support
 
-The native CI matrix covers Linux, macOS, and Windows. The latest recorded
-successful run before this documentation change is listed in
-[RELEASE_NOTES.md](RELEASE_NOTES.md); rerun the matrix on the final release
-candidate. Linux-specific integration fixtures provide additional TLS
-coverage. Real CPython runtime support is optional and is not currently
-verified on Windows or macOS.
+Native tests, builds, and source-installer checks passed on Linux, Windows,
+and macOS in [CI run 46232873426](https://github.com/envforge-dev/envforge-v1.0/actions/runs/46232873426).
+Release archives for Linux x86_64, Windows x86_64, macOS Apple Silicon, and
+macOS Intel were verified; native archive lifecycle checks passed for all four
+platforms. The Windows and Apple Silicon capsule export/restore tests passed
+on native runners in [smoke-test run 46243421058](https://github.com/envforge-dev/envforge-v1.0/actions/runs/46243421058).
+Linux-specific integration fixtures provide additional TLS coverage. Real
+CPython runtime support is optional and is not currently verified on Windows
+or macOS.
 
 ## Benchmarks
 
@@ -194,8 +202,8 @@ and [BENCHMARKS_V1.json](BENCHMARKS_V1.json).
 See [CONTRIBUTING.md](CONTRIBUTING.md) for setup, tests, and pull request
 guidance. Read [CHANGELOG.md](CHANGELOG.md) and [RELEASE_NOTES.md](RELEASE_NOTES.md)
 for V1 details. The release archives are not published yet; the
-[v0.1.0 checklist](RELEASE_CHECKLIST.md) records the remaining approval and
-validation gates. EnvForge is licensed under the
+[v0.1.0 checklist](RELEASE_CHECKLIST.md) records the remaining privacy and
+publication approval gates. EnvForge is licensed under the
 [Apache License 2.0](LICENSE). Third-party licenses and notices are reviewed
 in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) and included in release
 archives.

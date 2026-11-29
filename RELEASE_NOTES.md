@@ -62,24 +62,28 @@ macOS 10.13 or later.
   passed tests, builds, and source-installer smoke tests on Linux, Windows, and
   macOS. Its source code is identical to this release candidate; later changes
   were limited to release workflow and documentation.
+- Windows x86_64 and macOS Apple Silicon release-archive smoke tests both
+  passed in [run 46243421058](https://github.com/envforge-dev/envforge-v1.0/actions/runs/46243421058).
+  The native runners downloaded the existing archives, verified their
+  checksums, executable architectures and `envforge 0.1.0` version, and
+  confirmed the packaged Apache 2.0 license and third-party notices.
+- On both platforms, the release executable passed initialization,
+  dependency resolution, locking, installation, doctor, exec and start tests.
+  Capsule export and offline restoration into a fresh workspace also passed;
+  doctor, exec and start succeeded from each restored environment.
 - The downloaded Linux archive executable was run locally through `--version`,
   `init`, the documented quick start, `doctor`, `exec`, and `start`. The
   downloaded Intel archive was previously exercised through its native
   quick-start workflow.
-- Windows and Apple Silicon archives have not yet been executed, and their
-  release-archive quick starts remain pending. Their native builds, target
-  architectures, packaging, versions, notices, and checksums were verified.
-  Windows source-installer smoke testing passed in native CI; macOS
-  source-installer smoke testing passed on `macos-latest`.
 
-The first release-archive smoke attempt,
-[46242504379](https://github.com/envforge-dev/envforge-v1.0/actions/runs/46242504379),
-failed during artifact download because it referenced the repository's former
-name; neither native test job reached validation. The download references now
-use the current repository identity. An automatic dispatch of the corrected
-workflow was rejected with HTTP 403, so Windows and Apple Silicon smoke tests
-are still pending. Manually run [Release archive smoke tests](https://github.com/envforge-dev/envforge-v1.0/actions/workflows/release-archive-smoke.yml)
-on `main`.
+All four release platforms are therefore validated: Linux x86_64, Windows
+x86_64, macOS Apple Silicon (arm64), and macOS Intel (x86_64). Linux and Intel
+macOS archive quick starts were run on their respective native environments;
+Windows and Apple Silicon archive checks and capsule-restoration tests passed
+on their respective native runners. The earlier failed smoke attempt
+[46242504379](https://github.com/envforge-dev/envforge-v1.0/actions/runs/46242504379)
+stopped at artifact download after the repository rename and did not reach
+tests; it was superseded by successful run 46243421058.
 
 The three artifacts from run 46235527852 and the Intel artifact from run
 46238049922 are retained until December 29, 2026. No GitHub Release or public
